@@ -116,6 +116,9 @@ export const StaffDashboardScreen: React.FC = () => {
   const [invoiceStart, setInvoiceStart] = useState('2026-11-01');
   const [invoiceEnd, setInvoiceEnd] = useState('2026-11-30');
 
+  // Recherche d'utilisateurs dans l'onglet Administrateur
+  const [adminUserSearch, setAdminUserSearch] = useState('');
+
   const menuDates = useMemo(() => new Set(menus.map((m) => m.meal_date)), [menus]);
   const dayMeta = useMemo(() => getDayMeta(selectedDate), [selectedDate]);
 
@@ -150,6 +153,25 @@ export const StaffDashboardScreen: React.FC = () => {
     } ${cli?.display_name ?? ''} ${r.manual_guest_name ?? ''}`.toLowerCase();
     return fullText.includes(q);
   });
+
+  // Filtrage des utilisateurs par nom/prénom dans l'espace Administrateur (insensible aux accents)
+  const normalizeSearch = (value: string) =>
+    value
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+
+  const normalizedAdminQuery = normalizeSearch(adminUserSearch.trim());
+  const filteredAdminUsers = normalizedAdminQuery
+    ? users.filter((u) => {
+        const haystack = normalizeSearch(
+          `${u.first_name} ${u.last_name} ${u.last_name} ${u.first_name} ${u.email} ${
+            u.class_number ?? ''
+          }`
+        );
+        return haystack.includes(normalizedAdminQuery);
+      })
+    : users;
 
   const cliConfirmedCount = dayReservations.filter(
     (r) => r.is_cli && r.status === 'confirmed'
@@ -1092,79 +1114,106 @@ export const StaffDashboardScreen: React.FC = () => {
             élèves, et attribuez plusieurs rôles de gestion aux adultes.
           </Text>
 
-          {users.map((u) => (
-            <View key={u.id} style={styles.adminUserItem}>
-              <Text style={styles.dinerCardName}>
-                {u.first_name} {u.last_name}{' '}
-                {u.class_number ? `(Classe ${u.class_number})` : '(Adulte)'}
-              </Text>
-              <Text style={styles.dinerPriceLabel}>
-                {u.email} • {USER_CATEGORY_LABELS_FR[u.category]}
-              </Text>
+          <View style={styles.adminSearchBox}>
+            <Text style={{ fontSize: 14 }}>🔍</Text>
+            <TextInput
+              style={styles.searchBarInput}
+              placeholder="Rechercher par nom ou prénom..."
+              value={adminUserSearch}
+              onChangeText={setAdminUserSearch}
+            />
+            {adminUserSearch.length > 0 && (
+              <Pressable
+                onPress={() => setAdminUserSearch('')}
+                accessibilityLabel="Effacer la recherche"
+                style={styles.clearSearchBtn}
+              >
+                <Text style={styles.clearSearchBtnText}>✕</Text>
+              </Pressable>
+            )}
+          </View>
 
-              {u.category !== 'adult' ? (
-                <View style={[styles.filterPillsRow, { marginTop: 8 }]}>
-                  {(
-                    [
-                      { cat: 'student', label: '8.00 CHF (Standard)' },
-                      { cat: 'student_partial_subsidy', label: '4.00 CHF (Partiel)' },
-                      { cat: 'student_full_subsidy', label: '0.00 CHF (Total)' },
-                    ] as const
-                  ).map((opt) => (
-                    <Pressable
-                      key={opt.cat}
-                      onPress={() => {
-                        const res = updateStudentSubsidy(u.id, opt.cat);
-                        setStatusMessage(res.messageFr);
-                      }}
-                      style={[
-                        styles.filterChip,
-                        u.category === opt.cat && styles.filterChipActive,
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.filterChipText,
-                          u.category === opt.cat && { color: '#FFF' },
-                        ]}
-                      >
-                        {opt.label}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-              ) : (
-                <View style={[styles.filterPillsRow, { marginTop: 8 }]}>
-                  {ALL_STAFF_ROLES.map((role) => {
-                    const hasRole = u.staff_roles.includes(role);
-                    return (
+          {filteredAdminUsers.length === 0 ? (
+            <View style={styles.emptyShoppingBox}>
+              <Text style={styles.emptyShoppingText}>
+                Aucun utilisateur trouvé pour « {adminUserSearch.trim()} ».
+              </Text>
+            </View>
+          ) : (
+            filteredAdminUsers.map((u) => (
+              <View key={u.id} style={styles.adminUserItem}>
+                <Text style={styles.dinerCardName}>
+                  {u.first_name} {u.last_name}{' '}
+                  {u.class_number ? `(Classe ${u.class_number})` : '(Adulte)'}
+                </Text>
+                <Text style={styles.dinerPriceLabel}>
+                  {u.email} • {USER_CATEGORY_LABELS_FR[u.category]}
+                </Text>
+
+                {u.category !== 'adult' ? (
+                  <View style={[styles.filterPillsRow, { marginTop: 8 }]}>
+                    {(
+                      [
+                        { cat: 'student', label: '8.00 CHF (Standard)' },
+                        { cat: 'student_partial_subsidy', label: '4.00 CHF (Partiel)' },
+                        { cat: 'student_full_subsidy', label: '0.00 CHF (Total)' },
+                      ] as const
+                    ).map((opt) => (
                       <Pressable
-                        key={role}
+                        key={opt.cat}
                         onPress={() => {
-                          const res = toggleAdultStaffRole(u.id, role);
+                          const res = updateStudentSubsidy(u.id, opt.cat);
                           setStatusMessage(res.messageFr);
                         }}
                         style={[
                           styles.filterChip,
-                          hasRole && styles.filterChipActive,
+                          u.category === opt.cat && styles.filterChipActive,
                         ]}
                       >
                         <Text
                           style={[
                             styles.filterChipText,
-                            hasRole && { color: '#FFF' },
+                            u.category === opt.cat && { color: '#FFF' },
                           ]}
                         >
-                          {hasRole ? '✓ ' : '+ '}
-                          {STAFF_ROLE_LABELS_FR[role].title}
+                          {opt.label}
                         </Text>
                       </Pressable>
-                    );
-                  })}
-                </View>
-              )}
-            </View>
-          ))}
+                    ))}
+                  </View>
+                ) : (
+                  <View style={[styles.filterPillsRow, { marginTop: 8 }]}>
+                    {ALL_STAFF_ROLES.map((role) => {
+                      const hasRole = u.staff_roles.includes(role);
+                      return (
+                        <Pressable
+                          key={role}
+                          onPress={() => {
+                            const res = toggleAdultStaffRole(u.id, role);
+                            setStatusMessage(res.messageFr);
+                          }}
+                          style={[
+                            styles.filterChip,
+                            hasRole && styles.filterChipActive,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.filterChipText,
+                              hasRole && { color: '#FFF' },
+                            ]}
+                          >
+                            {hasRole ? '✓ ' : '+ '}
+                            {STAFF_ROLE_LABELS_FR[role].title}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                )}
+              </View>
+            ))
+          )}
         </View>
       )}
     </ScrollView>
@@ -1704,5 +1753,31 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '800',
     color: stitchTheme.colors.textPrimary,
+  },
+  adminSearchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 10,
+    marginBottom: 4,
+    backgroundColor: stitchTheme.colors.surfaceMuted,
+    borderRadius: stitchTheme.radius.md,
+    paddingHorizontal: 10,
+    paddingVertical: 2,
+    borderWidth: 1,
+    borderColor: stitchTheme.colors.border,
+  },
+  clearSearchBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: stitchTheme.colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  clearSearchBtnText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: stitchTheme.colors.textSecondary,
   },
 });
