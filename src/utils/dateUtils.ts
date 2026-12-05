@@ -105,6 +105,16 @@ export function toUtcIsoDate(date: Date): string {
 }
 
 /**
+ * Formate une date ISO YYYY-MM-DD en JJ-MM-AAAA (ex: "2027-01-11" -> "11-01-2027")
+ */
+export function formatDateDmy(dateIso: string): string {
+  const parts = dateIso.split('-');
+  if (parts.length !== 3) return dateIso;
+  const [year, month, day] = parts;
+  return `${day}-${month}-${year}`;
+}
+
+/**
  * Convertit YYYY-MM-DD en Date UTC (00:00:00Z) pour des calculs sans décalage horaire
  */
 export function parseIsoDateUtc(dateIso: string): Date {

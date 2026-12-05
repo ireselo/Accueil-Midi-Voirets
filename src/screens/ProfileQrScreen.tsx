@@ -1,16 +1,19 @@
-import React from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useCafeteria } from '../context/CafeteriaContext';
 import { stitchTheme } from '../theme/stitchTheme';
+import { Reservation } from '../types/database';
 import {
   STAFF_ROLE_LABELS_FR,
   USER_CATEGORY_LABELS_FR,
   USER_CATEGORY_PRICES_CHF,
   formatChf,
 } from '../utils/cafeteriaRules';
+import { formatDateDmy, toLocalIsoDate } from '../utils/dateUtils';
 
 export const ProfileQrScreen: React.FC = () => {
   const { currentUser, reservations, payments } = useCafeteria();
+  const [showHistory, setShowHistory] = useState(false);
 
   if (!currentUser) {
     return (
@@ -20,9 +23,76 @@ export const ProfileQrScreen: React.FC = () => {
     );
   }
 
+  const todayIso = toLocalIsoDate();
   const userReservations = reservations.filter(
     (r) => r.user_id === currentUser.id && r.status === 'confirmed'
   );
+
+  // Codes QR actifs (non utilisés et date du jour ou future), du plus proche au plus lointain
+  const activeReservations = userReservations
+    .filter((r) => !r.attended && r.meal_date >= todayIso)
+    .sort((a, b) => a.meal_date.localeCompare(b.meal_date));
+
+  // Codes QR déjà utilisés ou dates passées, du plus récent au plus ancien
+  const historyReservations = userReservations
+    .filter((r) => r.attended || r.meal_date < todayIso)
+    .sort((a, b) => b.meal_date.localeCompare(a.meal_date));
+
+  const renderQrTicket = (res: Reservation, isHistory: boolean) => {
+    const payment = payments.find((p) => p.reservation_id === res.id);
+    const badgeBg = res.attended
+      ? stitchTheme.colors.successLight
+      : isHistory
+      ? stitchTheme.colors.surfaceMuted
+      : stitchTheme.colors.warningLight;
+    const badgeColor = res.attended
+      ? stitchTheme.colors.success
+      : isHistory
+      ? stitchTheme.colors.textMuted
+      : stitchTheme.colors.warning;
+    const badgeLabel = res.attended
+      ? 'Présence validée'
+      : isHistory
+      ? 'Date passée'
+      : 'À présenter';
+
+    return (
+      <View
+        key={res.id}
+        style={[styles.qrTicketCard, isHistory && styles.qrTicketCardHistory]}
+      >
+        <View style={styles.qrHeader}>
+          <View>
+            <Text style={styles.qrDateText}>
+              Repas du {formatDateDmy(res.meal_date)}
+            </Text>
+            <Text style={styles.qrServiceText}>
+              Service de {res.service} — {formatChf(res.price_chf)}
+            </Text>
+          </View>
+          <View style={[styles.attendanceBadge, { backgroundColor: badgeBg }]}>
+            <Text style={{ fontSize: 12, fontWeight: '700', color: badgeColor }}>
+              {badgeLabel}
+            </Text>
+          </View>
+        </View>
+
+        {/* Représentation visuelle du Code QR personnel */}
+        <View style={styles.qrCodeBox}>
+          <View style={styles.qrVisualSquare}>
+            <Text style={styles.qrVisualIcon}>▣ QR ▣</Text>
+            <Text style={styles.qrTokenMono}>{res.qr_code_token}</Text>
+          </View>
+          <Text style={styles.emailSentNote}>
+            ✉️ E-mail de confirmation avec ce code QR envoyé à {currentUser.email}
+            {payment?.payrexx_transaction_id
+              ? ` • Réf. Twint : ${payment.payrexx_transaction_id}`
+              : ''}
+          </Text>
+        </View>
+      </View>
+    );
+  };
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
@@ -76,73 +146,51 @@ export const ProfileQrScreen: React.FC = () => {
         )}
       </View>
 
-      {/* Liste des inscriptions et Codes QR personnels */}
+      {/* Liste des inscriptions actives et Codes QR personnels à présenter */}
       <View style={styles.card}>
         <Text style={styles.sectionTitle}>
-          Mes Inscriptions & Codes QR Personnels ({userReservations.length})
+          Mes Codes QR à présenter ({activeReservations.length})
         </Text>
         <Text style={styles.subtitle}>
           Chaque réservation confirmée génère un code QR personnel unique envoyé par e-mail et
           accessible ci-dessous pour présentation aux surveillants.
         </Text>
 
-        {userReservations.length === 0 ? (
+        {activeReservations.length === 0 ? (
           <Text style={styles.emptySubtitle}>
-            Vous n’avez pas encore d’inscription active. Rendez-vous dans l’onglet « Menu &
-            Inscription » pour vous inscrire.
+            Vous n’avez aucun code QR actif à présenter. Rendez-vous dans l’onglet « Menu &
+            Inscription » pour réserver un repas.
           </Text>
         ) : (
-          userReservations.map((res) => {
-            const payment = payments.find((p) => p.reservation_id === res.id);
-            return (
-              <View key={res.id} style={styles.qrTicketCard}>
-                <View style={styles.qrHeader}>
-                  <View>
-                    <Text style={styles.qrDateText}>Repas du {res.meal_date}</Text>
-                    <Text style={styles.qrServiceText}>
-                      Service de {res.service} — {formatChf(res.price_chf)}
-                    </Text>
-                  </View>
-                  <View
-                    style={[
-                      styles.attendanceBadge,
-                      {
-                        backgroundColor: res.attended
-                          ? stitchTheme.colors.successLight
-                          : stitchTheme.colors.warningLight,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 12,
-                        fontWeight: '700',
-                        color: res.attended
-                          ? stitchTheme.colors.success
-                          : stitchTheme.colors.warning,
-                      }}
-                    >
-                      {res.attended ? 'Présence validée' : 'À présenter'}
-                    </Text>
-                  </View>
-                </View>
+          activeReservations.map((res) => renderQrTicket(res, false))
+        )}
 
-                {/* Représentation visuelle du Code QR personnel */}
-                <View style={styles.qrCodeBox}>
-                  <View style={styles.qrVisualSquare}>
-                    <Text style={styles.qrVisualIcon}>▣ QR ▣</Text>
-                    <Text style={styles.qrTokenMono}>{res.qr_code_token}</Text>
-                  </View>
-                  <Text style={styles.emailSentNote}>
-                    ✉️ E-mail de confirmation avec ce code QR envoyé à {currentUser.email}
-                    {payment?.payrexx_transaction_id
-                      ? ` • Réf. Twint : ${payment.payrexx_transaction_id}`
-                      : ''}
-                  </Text>
-                </View>
+        {/* Section pliable : Historique des codes QR déjà utilisés ou passés */}
+        {historyReservations.length > 0 && (
+          <View style={styles.historySection}>
+            <Pressable
+              onPress={() => setShowHistory((prev) => !prev)}
+              style={styles.historyToggleHeader}
+            >
+              <View style={{ flex: 1 }}>
+                <Text style={styles.historyToggleTitle}>
+                  🕒 Historique des codes utilisés ({historyReservations.length})
+                </Text>
+                <Text style={styles.historyToggleSub}>
+                  {showHistory
+                    ? 'Appuyer pour masquer les anciens codes QR'
+                    : 'Appuyer pour afficher les codes déjà validés ou passés'}
+                </Text>
               </View>
-            );
-          })
+              <Text style={styles.historyChevron}>{showHistory ? '▾' : '▸'}</Text>
+            </Pressable>
+
+            {showHistory && (
+              <View style={styles.historyList}>
+                {historyReservations.map((res) => renderQrTicket(res, true))}
+              </View>
+            )}
+          </View>
         )}
       </View>
     </ScrollView>
@@ -214,6 +262,10 @@ const styles = StyleSheet.create({
     marginTop: 10,
     backgroundColor: '#FAFAFA',
   },
+  qrTicketCardHistory: {
+    opacity: 0.85,
+    backgroundColor: stitchTheme.colors.surfaceMuted,
+  },
   qrHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -263,5 +315,41 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: stitchTheme.colors.textMuted,
     textAlign: 'center',
+  },
+  historySection: {
+    marginTop: 18,
+    paddingTop: 14,
+    borderTopWidth: 1,
+    borderTopColor: stitchTheme.colors.border,
+  },
+  historyToggleHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: stitchTheme.radius.md,
+    backgroundColor: stitchTheme.colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: stitchTheme.colors.border,
+  },
+  historyToggleTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: stitchTheme.colors.textPrimary,
+  },
+  historyToggleSub: {
+    fontSize: 11,
+    color: stitchTheme.colors.textMuted,
+    marginTop: 2,
+  },
+  historyChevron: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: stitchTheme.colors.textSecondary,
+  },
+  historyList: {
+    marginTop: 4,
   },
 });
