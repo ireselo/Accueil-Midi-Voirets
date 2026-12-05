@@ -104,7 +104,7 @@ const MainShell: React.FC = () => {
               activeTab === 'booking' && styles.navTextActive,
             ]}
           >
-            Menu & Réza
+            Menu & Inscription
           </Text>
         </Pressable>
 

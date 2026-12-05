@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { WeekDatePicker } from '../components/WeekDatePicker';
 import { useCafeteria } from '../context/CafeteriaContext';
 import { stitchTheme } from '../theme/stitchTheme';
 import { ServiceSlot } from '../types/database';
@@ -7,37 +8,16 @@ import {
   USER_CATEGORY_LABELS_FR,
   USER_CATEGORY_PRICES_CHF,
   formatChf,
+  isRegistrationOpenNow,
 } from '../utils/cafeteriaRules';
-
-const SHORT_DAY_META: Record<
-  string,
-  { shortDay: string; dayNum: string; fullBanner: string; deadlineShort: string }
-> = {
-  '2026-11-23': {
-    shortDay: 'LUN',
-    dayNum: '23',
-    fullBanner: 'LUNDI 23 NOVEMBRE',
-    deadlineShort: 'À valider avant ven. 18h00',
-  },
-  '2026-11-24': {
-    shortDay: 'MAR',
-    dayNum: '24',
-    fullBanner: 'MARDI 24 NOVEMBRE',
-    deadlineShort: 'À valider avant ven. 18h00',
-  },
-  '2026-11-26': {
-    shortDay: 'JEU',
-    dayNum: '26',
-    fullBanner: 'JEUDI 26 NOVEMBRE',
-    deadlineShort: 'À valider avant mer. 18h00',
-  },
-  '2026-11-27': {
-    shortDay: 'VEN',
-    dayNum: '27',
-    fullBanner: 'VENDREDI 27 NOVEMBRE',
-    deadlineShort: 'À valider avant mer. 18h00',
-  },
-};
+import {
+  addMonthsIso,
+  getDayMeta,
+  getFridayOfWeekIso,
+  getInitialOpenDate,
+  getMondayOfWeekIso,
+  toLocalIsoDate,
+} from '../utils/dateUtils';
 
 export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
   onGoToProfileQr,
@@ -61,9 +41,37 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
     messageFr: string;
   } | null>(null);
 
+  const isStudentLimited = Boolean(currentUser && currentUser.category !== 'adult');
+  const initialOpenDate = useMemo(() => getInitialOpenDate(), []);
+  const studentMinDate = useMemo(
+    () => (isStudentLimited ? getMondayOfWeekIso(initialOpenDate) : undefined),
+    [isStudentLimited, initialOpenDate]
+  );
+  const studentMaxDate = useMemo(
+    () =>
+      isStudentLimited
+        ? getFridayOfWeekIso(addMonthsIso(toLocalIsoDate(), 1))
+        : undefined,
+    [isStudentLimited]
+  );
+
+  // Si un élève se connecte alors qu'une date hors fenêtre d'un mois était sélectionnée, revenir à la semaine courante
+  useEffect(() => {
+    if (!isStudentLimited) return;
+    if (
+      (studentMinDate && selectedDate < studentMinDate) ||
+      (studentMaxDate && selectedDate > studentMaxDate)
+    ) {
+      setSelectedDate(initialOpenDate);
+    }
+  }, [isStudentLimited, studentMinDate, studentMaxDate, selectedDate, initialOpenDate, setSelectedDate]);
+
+  const menuDates = useMemo(() => new Set(menus.map((m) => m.meal_date)), [menus]);
+
   const currentMenu = menus.find((m) => m.meal_date === selectedDate);
   const confirmedTotal = getDailyConfirmedCount(selectedDate);
   const remainingPlaces = getRemainingDailyPlaces(selectedDate);
+  const isRegistrationOpen = isRegistrationOpenNow(selectedDate);
   const cliCountToday = reservations.filter(
     (r) => r.meal_date === selectedDate && r.is_cli && r.status === 'confirmed'
   ).length;
@@ -79,12 +87,7 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
     ? USER_CATEGORY_PRICES_CHF[currentUser.category]
     : 8.0;
 
-  const dayMeta = SHORT_DAY_META[selectedDate] ?? {
-    shortDay: 'JOUR',
-    dayNum: '23',
-    fullBanner: selectedDate,
-    deadlineShort: 'Avant 18h00',
-  };
+  const dayMeta = useMemo(() => getDayMeta(selectedDate), [selectedDate]);
 
   const handleBookAndPay = () => {
     const result = bookAndPayWithTwint(selectedDate, selectedService);
@@ -124,30 +127,42 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
         </View>
       )}
 
-      {/* 2. Sélecteur de la semaine (Lundi, Mardi, Jeudi, Vendredi) style Stitch */}
-      <View style={styles.weekHeaderRow}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          <Text style={styles.weekTitle}>Semaine 48</Text>
-          <View style={styles.seasonTag}>
-            <Text style={styles.seasonTagText}>Lun • Mar • Jeu • Ven</Text>
-          </View>
-        </View>
-      </View>
+      {/* 2. Sélecteur de semaine / date (Lundi, Mardi, Jeudi, Vendredi) */}
+      <WeekDatePicker
+        selectedDate={selectedDate}
+        onSelectDate={(dateIso) => {
+          setSelectedDate(dateIso);
+          setBookingFeedback(null);
+        }}
+        menuDates={menuDates}
+        minDate={studentMinDate}
+        maxDate={studentMaxDate}
+        limitHintFr={
+          isStudentLimited
+            ? 'Pour les élèves, le calendrier est accessible jusqu’à 1 mois à l’avance.'
+            : undefined
+        }
+      />
 
       <View style={styles.dayPillsRow}>
         {availableDates.map((d) => {
           const isSelected = d.date === selectedDate;
-          const meta = SHORT_DAY_META[d.date];
           const isUserBooked = reservations.some(
             (r) =>
               r.meal_date === d.date &&
               r.user_id === currentUser?.id &&
               r.status === 'confirmed'
           );
+          const isDayOpen = isRegistrationOpenNow(d.date);
+          const isOutOfStudentRange =
+            isStudentLimited &&
+            ((studentMinDate && d.date < studentMinDate) ||
+              (studentMaxDate && d.date > studentMaxDate));
 
           return (
             <Pressable
               key={d.date}
+              disabled={Boolean(isOutOfStudentRange)}
               onPress={() => {
                 setSelectedDate(d.date);
                 setBookingFeedback(null);
@@ -155,6 +170,7 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
               style={[
                 styles.dayVerticalPill,
                 isSelected && styles.dayVerticalPillActive,
+                isOutOfStudentRange && { opacity: 0.45 },
               ]}
             >
               <Text
@@ -163,7 +179,7 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
                   isSelected && styles.dayPillTextActive,
                 ]}
               >
-                {meta?.shortDay ?? 'JOUR'}
+                {d.shortDay}
               </Text>
               <Text
                 style={[
@@ -171,7 +187,7 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
                   isSelected && styles.dayPillTextActive,
                 ]}
               >
-                {meta?.dayNum ?? ''}
+                {d.dayNum}
               </Text>
               <Text
                 style={[
@@ -180,10 +196,12 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
                     ? styles.dayPillTextActive
                     : isUserBooked
                     ? { color: stitchTheme.colors.primary, fontWeight: '700' }
+                    : !isDayOpen
+                    ? { color: stitchTheme.colors.textMuted }
                     : null,
                 ]}
               >
-                {isUserBooked ? '✓ Inscrit' : 'Ouvert'}
+                {isUserBooked ? '✓ Inscrit' : isDayOpen ? 'Ouvert' : 'Clôturé'}
               </Text>
             </Pressable>
           );
@@ -203,25 +221,22 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
           <Text style={styles.heroFoodIllustration}>🥘 🥗 🍽️</Text>
         </View>
 
-        {/* Badges qualité */}
+        {/* Badges qualité : uniquement Fait Maison et la formule du menu */}
         <View style={styles.qualityTagsRow}>
           <View style={[styles.qTag, { backgroundColor: '#DCFCE7' }]}>
             <Text style={[styles.qTagText, { color: '#15803D' }]}>
               🌿 Fait Maison
             </Text>
           </View>
-          <View style={[styles.qTag, { backgroundColor: '#FEF3C7' }]}>
-            <Text style={[styles.qTagText, { color: '#B45309' }]}>
-              🇨🇭 Produits Suisses
-            </Text>
-          </View>
-          <View style={[styles.qTag, { backgroundColor: '#FFEDD5' }]}>
-            <Text style={[styles.qTagText, { color: '#C2410C' }]}>
-              {currentMenu?.composition_type === 'starter_main'
-                ? 'Entrée + Plat principal'
-                : 'Plat principal + Dessert'}
-            </Text>
-          </View>
+          {currentMenu && (
+            <View style={[styles.qTag, { backgroundColor: '#FFEDD5' }]}>
+              <Text style={[styles.qTagText, { color: '#C2410C' }]}>
+                {currentMenu.composition_type === 'starter_main'
+                  ? 'Entrée + Plat principal'
+                  : 'Plat principal + Dessert'}
+              </Text>
+            </View>
+          )}
         </View>
 
         {/* Timeline verticale des plats */}
@@ -432,16 +447,20 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
         ) : (
           <Pressable
             onPress={handleBookAndPay}
-            disabled={remainingPlaces <= 0}
+            disabled={remainingPlaces <= 0 || !isRegistrationOpen}
             style={[
               styles.validateMainBtn,
-              remainingPlaces <= 0 && { opacity: 0.5 },
+              (remainingPlaces <= 0 || !isRegistrationOpen) && { opacity: 0.5 },
             ]}
           >
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
               <Text style={styles.validateBtnIcon}>▣</Text>
               <Text style={styles.validateBtnText}>
-                Valider l’inscription (Twint)
+                {!isRegistrationOpen
+                  ? 'Inscriptions clôturées'
+                  : remainingPlaces <= 0
+                  ? 'Complet (40 / 40)'
+                  : 'Valider l’inscription (Twint)'}
               </Text>
             </View>
             <View style={styles.validateBtnPriceBox}>
@@ -494,7 +513,6 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
 
         {availableDates.map((d) => {
           const m = menus.find((item) => item.meal_date === d.date);
-          const meta = SHORT_DAY_META[d.date];
           const isBooked = reservations.some(
             (r) =>
               r.meal_date === d.date &&
@@ -505,11 +523,14 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
           return (
             <Pressable
               key={d.date}
-              onPress={() => setSelectedDate(d.date)}
+              onPress={() => {
+                setSelectedDate(d.date);
+                setBookingFeedback(null);
+              }}
               style={styles.nextDayRow}
             >
               <View style={styles.nextDayNumBox}>
-                <Text style={styles.nextDayNumText}>{meta?.dayNum}</Text>
+                <Text style={styles.nextDayNumText}>{d.dayNum}</Text>
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.nextDayLabel}>{d.labelFr}</Text>
@@ -596,28 +617,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '900',
     color: stitchTheme.colors.primary,
-  },
-  weekHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: 2,
-  },
-  weekTitle: {
-    fontSize: 16,
-    fontWeight: '800',
-    color: stitchTheme.colors.textPrimary,
-  },
-  seasonTag: {
-    backgroundColor: stitchTheme.colors.accentLight,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: stitchTheme.radius.pill,
-  },
-  seasonTagText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: stitchTheme.colors.accentDark,
   },
   dayPillsRow: {
     flexDirection: 'row',

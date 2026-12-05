@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -7,6 +7,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { WeekDatePicker } from '../components/WeekDatePicker';
 import { useCafeteria } from '../context/CafeteriaContext';
 import { stitchTheme } from '../theme/stitchTheme';
 import {
@@ -20,6 +21,7 @@ import {
   USER_CATEGORY_LABELS_FR,
   formatChf,
 } from '../utils/cafeteriaRules';
+import { getDayMeta } from '../utils/dateUtils';
 
 const ALL_STAFF_ROLES: StaffRole[] = [
   'surveillant',
@@ -48,6 +50,8 @@ export const StaffDashboardScreen: React.FC = () => {
     registerClientManually,
     saveDailyMenu,
     addRecipeIngredient,
+    updateRecipeIngredient,
+    deleteRecipeIngredient,
     toggleShoppingItemChecked,
     getScaledShoppingListForDate,
     toggleCliReservationCancelled,
@@ -89,12 +93,31 @@ export const StaffDashboardScreen: React.FC = () => {
   const [ingQty, setIngQty] = useState('');
   const [ingUnit, setIngUnit] = useState('kg');
 
+  // États d'édition en ligne d'un ingrédient de la liste des courses
+  const [editingIngId, setEditingIngId] = useState<string | null>(null);
+  const [editIngName, setEditIngName] = useState('');
+  const [editIngQty, setEditIngQty] = useState('');
+  const [editIngUnit, setEditIngUnit] = useState('kg');
+
+  // Synchroniser le formulaire du menu lorsque l'utilisateur change de date ou de semaine
+  useEffect(() => {
+    setCompType(currentMenu?.composition_type ?? 'starter_main');
+    setStarterInput(currentMenu?.starter_fr ?? '');
+    setMainInput(currentMenu?.main_course_fr ?? '');
+    setDessertInput(currentMenu?.dessert_fr ?? 'Dessert du jour');
+    setBaseServingsInput(String(currentMenu?.recipe_base_servings ?? 20));
+    setEditingIngId(null);
+  }, [selectedDate, currentMenu?.id]);
+
   // États Comptable (CLI & Paiements)
   const [cliPriceInput, setCliPriceInput] = useState(
     String(settings.cli_meal_price_chf)
   );
   const [invoiceStart, setInvoiceStart] = useState('2026-11-01');
   const [invoiceEnd, setInvoiceEnd] = useState('2026-11-30');
+
+  const menuDates = useMemo(() => new Set(menus.map((m) => m.meal_date)), [menus]);
+  const dayMeta = useMemo(() => getDayMeta(selectedDate), [selectedDate]);
 
   if (!currentUser || currentUser.category !== 'adult' || userRoles.length === 0) {
     return (
@@ -175,18 +198,33 @@ export const StaffDashboardScreen: React.FC = () => {
           </View>
         </ScrollView>
 
-        {/* Sélecteur rapide de jour (Lun, Mar, Jeu, Ven) */}
+        {/* Sélecteur de semaine / date libre pour le personnel (toutes dates passées ou futures) */}
+        <WeekDatePicker
+          selectedDate={selectedDate}
+          onSelectDate={(dateIso) => {
+            setSelectedDate(dateIso);
+            setStatusMessage(null);
+          }}
+          menuDates={menuDates}
+        />
+
+        {/* Sélecteur rapide des 4 jours d'ouverture de la semaine affichée */}
         <View style={styles.datesMiniRow}>
           {availableDates.map((d) => {
             const active = d.date === selectedDate;
+            const hasMenu = menuDates.has(d.date);
             return (
               <Pressable
                 key={d.date}
-                onPress={() => setSelectedDate(d.date)}
+                onPress={() => {
+                  setSelectedDate(d.date);
+                  setStatusMessage(null);
+                }}
                 style={[styles.dateChip, active && styles.dateChipActive]}
               >
                 <Text style={[styles.dateChipText, active && { color: '#FFF' }]}>
                   {d.labelFr}
+                  {hasMenu ? ' •' : ''}
                 </Text>
               </Pressable>
             );
@@ -546,7 +584,7 @@ export const StaffDashboardScreen: React.FC = () => {
           {/* Carte Programmer un menu (Style Stitch) */}
           <View style={styles.stitchCard}>
             <Text style={styles.bookingCardTitle}>
-              📋 Programmer le menu du {selectedDate}
+              📋 Programmer le menu du {dayMeta.fullLabelFr}
             </Text>
             <Text style={styles.subtitle}>
               Formule au choix : Entrée + Plat principal OU Plat principal + Dessert
@@ -664,12 +702,32 @@ export const StaffDashboardScreen: React.FC = () => {
               <Pressable
                 style={styles.transferShoppingBtn}
                 onPress={() => {
+                  let targetMenuId = currentMenu?.id;
+                  if (!targetMenuId) {
+                    const saved = saveDailyMenu(
+                      selectedDate,
+                      compType,
+                      starterInput,
+                      mainInput,
+                      dessertInput,
+                      Number(baseServingsInput) || 20
+                    );
+                    if (!saved.ok || !saved.menuId) {
+                      setStatusMessage(
+                        `Enregistrez d’abord le menu : ${saved.messageFr}`
+                      );
+                      return;
+                    }
+                    targetMenuId = saved.menuId;
+                  }
+                  const parsedQty = Number(ingQty.replace(',', '.'));
                   const res = addRecipeIngredient(
                     selectedDate,
                     ingName,
-                    Number(ingQty) || 1,
+                    parsedQty,
                     ingUnit,
-                    'Cuisine'
+                    'Cuisine',
+                    targetMenuId
                   );
                   setStatusMessage(res.messageFr);
                   if (res.ok) {
@@ -699,7 +757,7 @@ export const StaffDashboardScreen: React.FC = () => {
               }}
             >
               <Text style={styles.scanQrMainBtnText}>
-                📤 Publier ce menu sur l’application
+                📤 {currentMenu ? 'Mettre à jour ce menu' : 'Publier ce menu sur l’application'}
               </Text>
             </Pressable>
           </View>
@@ -712,45 +770,138 @@ export const StaffDashboardScreen: React.FC = () => {
       {(activeTab === 'civiliste' || activeTab === 'cuisinier') && (
         <View style={styles.stitchCard}>
           <Text style={styles.bookingCardTitle}>
-            🛒 Liste des courses & approvisionnement ({confirmedToday} inscrits)
+            🛒 Liste des courses — {dayMeta.fullLabelFr} ({confirmedToday} inscrits)
           </Text>
           <Text style={styles.subtitle}>
             Quantités automatiquement ajustées pour {confirmedToday} convives par rapport à la
             recette de base ({currentMenu?.recipe_base_servings ?? 20} pers.).
           </Text>
 
-          {scaledShopping.map((item) => (
-            <Pressable
-              key={item.ingredient_id}
-              onPress={() => toggleShoppingItemChecked(item.ingredient_id)}
-              style={styles.shoppingItemRow}
-            >
-              <View style={{ flex: 1 }}>
-                <Text
-                  style={[
-                    styles.dinerCardName,
-                    item.is_checked && {
-                      textDecorationLine: 'line-through',
-                      color: stitchTheme.colors.textMuted,
-                    },
-                  ]}
-                >
-                  {item.ingredient_name_fr}
-                </Text>
-                <Text style={styles.dinerPriceLabel}>
-                  Recette ({item.base_servings} pers.) : {item.quantity_for_base} {item.unit}
-                </Text>
-              </View>
-              <View style={{ alignItems: 'flex-end' }}>
-                <Text style={styles.scaledQtyHighlight}>
-                  {item.scaled_quantity} {item.unit}
-                </Text>
-                <Text style={{ fontSize: 11, color: stitchTheme.colors.primary }}>
-                  {item.is_checked ? '✓ Acheté' : 'À acheter'}
-                </Text>
-              </View>
-            </Pressable>
-          ))}
+          {scaledShopping.length === 0 ? (
+            <View style={styles.emptyShoppingBox}>
+              <Text style={styles.emptyShoppingText}>
+                {currentMenu
+                  ? 'Aucun ingrédient dans la liste des courses pour ce jour. Ajoutez-en depuis la fiche ingrédients ci-dessus.'
+                  : 'Aucun menu ni liste des courses enregistrés pour cette date. Saisissez le menu du jour pour préparer les courses.'}
+              </Text>
+            </View>
+          ) : (
+            scaledShopping.map((item) => {
+              const isEditing = editingIngId === item.ingredient_id;
+              if (isEditing) {
+                return (
+                  <View key={item.ingredient_id} style={styles.shoppingEditBox}>
+                    <View style={{ flexDirection: 'row', gap: 6 }}>
+                      <TextInput
+                        style={[styles.input, { flex: 1 }]}
+                        value={editIngName}
+                        onChangeText={setEditIngName}
+                        placeholder="Ingrédient"
+                      />
+                      <TextInput
+                        style={[styles.input, { width: 68 }]}
+                        keyboardType="numeric"
+                        value={editIngQty}
+                        onChangeText={setEditIngQty}
+                        placeholder="Qté"
+                      />
+                      <TextInput
+                        style={[styles.input, { width: 60 }]}
+                        value={editIngUnit}
+                        onChangeText={setEditIngUnit}
+                        placeholder="Unité"
+                      />
+                    </View>
+                    <View style={styles.shoppingEditActions}>
+                      <Pressable
+                        onPress={() => {
+                          const res = updateRecipeIngredient(
+                            item.ingredient_id,
+                            editIngName,
+                            Number(editIngQty.replace(',', '.')),
+                            editIngUnit
+                          );
+                          setStatusMessage(res.messageFr);
+                          if (res.ok) setEditingIngId(null);
+                        }}
+                        style={styles.validateQrSmallBtn}
+                      >
+                        <Text style={styles.validateQrSmallBtnText}>Enregistrer</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => setEditingIngId(null)}
+                        style={styles.cancelSmallBtn}
+                      >
+                        <Text style={styles.cancelSmallBtnText}>Annuler</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                );
+              }
+
+              return (
+                <View key={item.ingredient_id} style={styles.shoppingItemRow}>
+                  <Pressable
+                    onPress={() => toggleShoppingItemChecked(item.ingredient_id)}
+                    style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 }}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <Text
+                        style={[
+                          styles.dinerCardName,
+                          item.is_checked && {
+                            textDecorationLine: 'line-through',
+                            color: stitchTheme.colors.textMuted,
+                          },
+                        ]}
+                      >
+                        {item.ingredient_name_fr}
+                      </Text>
+                      <Text style={styles.dinerPriceLabel}>
+                        Recette ({item.base_servings} pers.) : {item.quantity_for_base}{' '}
+                        {item.unit}
+                      </Text>
+                    </View>
+                    <View style={{ alignItems: 'flex-end' }}>
+                      <Text style={styles.scaledQtyHighlight}>
+                        {item.scaled_quantity} {item.unit}
+                      </Text>
+                      <Text style={{ fontSize: 11, color: stitchTheme.colors.primary }}>
+                        {item.is_checked ? '✓ Acheté' : 'À acheter'}
+                      </Text>
+                    </View>
+                  </Pressable>
+
+                  <View style={styles.shoppingRowActions}>
+                    <Pressable
+                      onPress={() => {
+                        setEditingIngId(item.ingredient_id);
+                        setEditIngName(item.ingredient_name_fr);
+                        setEditIngQty(String(item.quantity_for_base));
+                        setEditIngUnit(item.unit);
+                      }}
+                      accessibilityLabel="Modifier l'ingrédient"
+                      style={styles.iconActionBtn}
+                    >
+                      <Text style={styles.iconActionBtnText}>✎</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => {
+                        const res = deleteRecipeIngredient(item.ingredient_id);
+                        setStatusMessage(res.messageFr);
+                      }}
+                      accessibilityLabel="Supprimer l'ingrédient"
+                      style={[styles.iconActionBtn, styles.iconDeleteBtn]}
+                    >
+                      <Text style={[styles.iconActionBtnText, { color: stitchTheme.colors.danger }]}>
+                        ✕
+                      </Text>
+                    </Pressable>
+                  </View>
+                </View>
+              );
+            })
+          )}
         </View>
       )}
 
@@ -886,7 +1037,7 @@ export const StaffDashboardScreen: React.FC = () => {
       {(activeTab === 'administrateur' || activeTab === 'comptable') && (
         <View style={styles.stitchCard}>
           <Text style={styles.bookingCardTitle}>
-            🗓️ Annulation ponctuelle de la CLI ({selectedDate})
+            🗓️ Annulation ponctuelle de la CLI ({dayMeta.fullLabelFr})
           </Text>
           <Text style={styles.subtitle}>
             L’administrateur et le comptable peuvent annuler ponctuellement l’inscription de
@@ -1488,5 +1639,70 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: stitchTheme.colors.surfaceMuted,
     marginTop: 6,
+  },
+  emptyShoppingBox: {
+    marginTop: 10,
+    padding: 12,
+    borderRadius: stitchTheme.radius.md,
+    backgroundColor: stitchTheme.colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: stitchTheme.colors.border,
+  },
+  emptyShoppingText: {
+    fontSize: 12,
+    color: stitchTheme.colors.textMuted,
+    lineHeight: 17,
+  },
+  shoppingEditBox: {
+    marginTop: 8,
+    padding: 10,
+    borderRadius: stitchTheme.radius.md,
+    backgroundColor: stitchTheme.colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: stitchTheme.colors.border,
+    gap: 8,
+  },
+  shoppingEditActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 8,
+  },
+  cancelSmallBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: stitchTheme.radius.sm,
+    backgroundColor: stitchTheme.colors.surface,
+    borderWidth: 1,
+    borderColor: stitchTheme.colors.border,
+  },
+  cancelSmallBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: stitchTheme.colors.textSecondary,
+  },
+  shoppingRowActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginLeft: 8,
+  },
+  iconActionBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: stitchTheme.radius.sm,
+    backgroundColor: stitchTheme.colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: stitchTheme.colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  iconDeleteBtn: {
+    backgroundColor: stitchTheme.colors.dangerLight,
+    borderColor: '#FECACA',
+  },
+  iconActionBtnText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: stitchTheme.colors.textPrimary,
   },
 });

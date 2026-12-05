@@ -20,6 +20,13 @@ import {
   isCafeteriaOpenDay,
   isRegistrationOpenNow,
 } from '../utils/cafeteriaRules';
+import {
+  WeekDayMeta,
+  generateUuid,
+  getInitialOpenDate,
+  getWeekOpenDates,
+  isOpenCafeteriaDayIso,
+} from '../utils/dateUtils';
 
 interface RegisterUserInput {
   firstName: string;
@@ -37,7 +44,7 @@ interface CafeteriaContextValue {
   users: UserProfile[];
   selectedDate: string;
   setSelectedDate: (date: string) => void;
-  availableDates: { date: string; labelFr: string }[];
+  availableDates: WeekDayMeta[];
   menus: MenuDay[];
   ingredients: RecipeIngredient[];
   cliMembers: CliMember[];
@@ -81,14 +88,23 @@ interface CafeteriaContextValue {
     mainCourseFr: string,
     dessertFr: string,
     baseServings: number
-  ) => { ok: boolean; messageFr: string };
+  ) => { ok: boolean; messageFr: string; menuId?: string };
   addRecipeIngredient: (
     mealDate: string,
     ingredientNameFr: string,
     quantityForBase: number,
     unit: string,
-    categoryFr: string
+    categoryFr: string,
+    overrideMenuId?: string
   ) => { ok: boolean; messageFr: string };
+  updateRecipeIngredient: (
+    ingredientId: string,
+    ingredientNameFr: string,
+    quantityForBase: number,
+    unit: string,
+    categoryFr?: string
+  ) => { ok: boolean; messageFr: string };
+  deleteRecipeIngredient: (ingredientId: string) => { ok: boolean; messageFr: string };
   toggleShoppingItemChecked: (ingredientId: string) => void;
   getScaledShoppingListForDate: (mealDate: string) => ScaledShoppingItem[];
   // Comptable & Administrateur
@@ -107,12 +123,8 @@ interface CafeteriaContextValue {
   updateBrandingNames: (appName: string, cafeteriaName: string) => void;
 }
 
-const INITIAL_DATES = [
-  { date: '2026-11-23', labelFr: 'Lundi 23 nov.' },
-  { date: '2026-11-24', labelFr: 'Mardi 24 nov.' },
-  { date: '2026-11-26', labelFr: 'Jeudi 26 nov.' },
-  { date: '2026-11-27', labelFr: 'Vendredi 27 nov.' },
-];
+const INITIAL_OPEN_DATE = getInitialOpenDate();
+const INITIAL_WEEK_DATES = getWeekOpenDates(INITIAL_OPEN_DATE);
 
 const INITIAL_USERS: UserProfile[] = [
   {
@@ -166,20 +178,26 @@ const INITIAL_CLI_MEMBERS: CliMember[] = [1, 2, 3, 4, 5, 6].map((num) => ({
   is_active: true,
 }));
 
+const INITIAL_MON = INITIAL_WEEK_DATES[0].date;
+const INITIAL_TUE = INITIAL_WEEK_DATES[1].date;
+const INITIAL_THU = INITIAL_WEEK_DATES[2].date;
+const INITIAL_FRI = INITIAL_WEEK_DATES[3].date;
+const INITIAL_MON_MENU_ID = '11111111-1111-4111-8111-111111111101';
+
 const INITIAL_MENUS: MenuDay[] = [
   {
-    id: 'menu-2026-11-23',
-    meal_date: '2026-11-23',
+    id: INITIAL_MON_MENU_ID,
+    meal_date: INITIAL_MON,
     composition_type: 'starter_main',
     starter_fr: 'Salade mêlée de saison aux graines de courge',
     main_course_fr: 'Émincé de volaille à la zurichoise et röstis dorés',
     dessert_fr: null,
-    notes_fr: 'Volaille suisse, sans porc.',
+    notes_fr: 'Option sans porc disponible.',
     recipe_base_servings: 20,
   },
   {
-    id: 'menu-2026-11-24',
-    meal_date: '2026-11-24',
+    id: '11111111-1111-4111-8111-111111111102',
+    meal_date: INITIAL_TUE,
     composition_type: 'main_dessert',
     starter_fr: null,
     main_course_fr: 'Lasagnes maison au bœuf et légumes du marché',
@@ -188,8 +206,8 @@ const INITIAL_MENUS: MenuDay[] = [
     recipe_base_servings: 20,
   },
   {
-    id: 'menu-2026-11-26',
-    meal_date: '2026-11-26',
+    id: '11111111-1111-4111-8111-111111111103',
+    meal_date: INITIAL_THU,
     composition_type: 'starter_main',
     starter_fr: 'Velouté de courge butternut aux croûtons',
     main_course_fr: 'Filet de colin au citron, riz parfumé et brocolis',
@@ -198,8 +216,8 @@ const INITIAL_MENUS: MenuDay[] = [
     recipe_base_servings: 20,
   },
   {
-    id: 'menu-2026-11-27',
-    meal_date: '2026-11-27',
+    id: '11111111-1111-4111-8111-111111111104',
+    meal_date: INITIAL_FRI,
     composition_type: 'main_dessert',
     starter_fr: null,
     main_course_fr: 'Penne all’arrabbiata et copeaux de gruyère AOP',
@@ -211,17 +229,17 @@ const INITIAL_MENUS: MenuDay[] = [
 
 const INITIAL_INGREDIENTS: RecipeIngredient[] = [
   {
-    id: 'ing-1',
-    menu_id: 'menu-2026-11-23',
-    ingredient_name_fr: 'Émincé de poulet suisse',
+    id: '22222222-2222-4222-8222-222222222201',
+    menu_id: INITIAL_MON_MENU_ID,
+    ingredient_name_fr: 'Émincé de poulet',
     quantity_for_base: 3.5,
     unit: 'kg',
     category_fr: 'Viande & Poisson',
     is_checked: false,
   },
   {
-    id: 'ing-2',
-    menu_id: 'menu-2026-11-23',
+    id: '22222222-2222-4222-8222-222222222202',
+    menu_id: INITIAL_MON_MENU_ID,
     ingredient_name_fr: 'Pommes de terre pour röstis',
     quantity_for_base: 5.0,
     unit: 'kg',
@@ -229,8 +247,8 @@ const INITIAL_INGREDIENTS: RecipeIngredient[] = [
     is_checked: true,
   },
   {
-    id: 'ing-3',
-    menu_id: 'menu-2026-11-23',
+    id: '22222222-2222-4222-8222-222222222203',
+    menu_id: INITIAL_MON_MENU_ID,
     ingredient_name_fr: 'Crème entière (sauce)',
     quantity_for_base: 1.5,
     unit: 'L',
@@ -238,8 +256,8 @@ const INITIAL_INGREDIENTS: RecipeIngredient[] = [
     is_checked: false,
   },
   {
-    id: 'ing-4',
-    menu_id: 'menu-2026-11-23',
+    id: '22222222-2222-4222-8222-222222222204',
+    menu_id: INITIAL_MON_MENU_ID,
     ingredient_name_fr: 'Salade verte et crudités',
     quantity_for_base: 1.2,
     unit: 'kg',
@@ -248,10 +266,52 @@ const INITIAL_INGREDIENTS: RecipeIngredient[] = [
   },
 ];
 
+function createCliReservationsForDates(
+  dates: string[],
+  members: CliMember[],
+  existing: Reservation[]
+): Reservation[] {
+  const existingKeys = new Set(
+    existing
+      .filter((r) => r.is_cli && r.cli_member_id)
+      .map((r) => `${r.meal_date}::${r.cli_member_id}`)
+  );
+  const additions: Reservation[] = [];
+  const nowIso = new Date().toISOString();
+
+  for (const mealDate of dates) {
+    if (!isOpenCafeteriaDayIso(mealDate)) continue;
+    for (const cli of members) {
+      if (!cli.is_active) continue;
+      const key = `${mealDate}::${cli.id}`;
+      if (existingKeys.has(key)) continue;
+      additions.push({
+        id: `res-cli-${mealDate}-${cli.seat_number}`,
+        meal_date: mealDate,
+        service: cli.default_service,
+        user_id: null,
+        cli_member_id: cli.id,
+        manual_guest_name: null,
+        manual_guest_category: null,
+        is_cli: true,
+        price_chf: cli.meal_price_chf,
+        status: 'confirmed',
+        qr_code_token: null, // La CLI n'a pas de code QR (validation manuelle par les surveillants)
+        attended: false,
+        attended_at: null,
+        checked_in_by: null,
+        created_at: nowIso,
+      });
+      existingKeys.add(key);
+    }
+  }
+  return additions;
+}
+
 function buildInitialReservations(): Reservation[] {
   const list: Reservation[] = [];
-  // Générer automatiquement les 6 personnes de la CLI sur chaque jour d'ouverture
-  for (const d of INITIAL_DATES) {
+  // Générer automatiquement les 6 personnes de la CLI sur chaque jour d'ouverture de la semaine courante
+  for (const d of INITIAL_WEEK_DATES) {
     for (const cli of INITIAL_CLI_MEMBERS) {
       list.push({
         id: `res-cli-${d.date}-${cli.seat_number}`,
@@ -265,18 +325,20 @@ function buildInitialReservations(): Reservation[] {
         price_chf: cli.meal_price_chf,
         status: 'confirmed',
         qr_code_token: null, // La CLI n'a pas de code QR (validation manuelle par les surveillants)
-        attended: d.date === '2026-11-23' && cli.seat_number <= 5,
-        attended_at: d.date === '2026-11-23' && cli.seat_number <= 5 ? '2026-11-23T12:08:00Z' : null,
-        checked_in_by: 'user-admin-multi',
+        attended: d.date === INITIAL_MON && cli.seat_number <= 5,
+        attended_at:
+          d.date === INITIAL_MON && cli.seat_number <= 5 ? `${INITIAL_MON}T12:08:00Z` : null,
+        checked_in_by: d.date === INITIAL_MON && cli.seat_number <= 5 ? 'user-admin-multi' : null,
         created_at: '2026-11-15T10:00:00Z',
       });
     }
   }
 
   // Exemples d'inscriptions avec code QR personnel
+  const monCompact = INITIAL_MON.replace(/-/g, '');
   list.push({
     id: 'res-demo-lucas',
-    meal_date: '2026-11-23',
+    meal_date: INITIAL_MON,
     service: '12h00',
     user_id: 'user-student-regular',
     cli_member_id: null,
@@ -285,7 +347,7 @@ function buildInitialReservations(): Reservation[] {
     is_cli: false,
     price_chf: 8.0,
     status: 'confirmed',
-    qr_code_token: 'AMV-QR-20261123-LUCAS-12H00',
+    qr_code_token: `AMV-QR-${monCompact}-LUCAS-12H00`,
     attended: false,
     attended_at: null,
     checked_in_by: null,
@@ -294,7 +356,7 @@ function buildInitialReservations(): Reservation[] {
 
   list.push({
     id: 'res-demo-emma',
-    meal_date: '2026-11-23',
+    meal_date: INITIAL_MON,
     service: '12h50',
     user_id: 'user-student-partial',
     cli_member_id: null,
@@ -303,9 +365,9 @@ function buildInitialReservations(): Reservation[] {
     is_cli: false,
     price_chf: 4.0,
     status: 'confirmed',
-    qr_code_token: 'AMV-QR-20261123-EMMA-12H50',
+    qr_code_token: `AMV-QR-${monCompact}-EMMA-12H50`,
     attended: true,
-    attended_at: '2026-11-23T12:52:00Z',
+    attended_at: `${INITIAL_MON}T12:52:00Z`,
     checked_in_by: 'user-admin-multi',
     created_at: '2026-11-16T15:10:00Z',
   });
@@ -369,7 +431,7 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const [users, setUsers] = useState<UserProfile[]>(INITIAL_USERS);
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(INITIAL_USERS[0]);
-  const [selectedDate, setSelectedDate] = useState<string>(INITIAL_DATES[0].date);
+  const [selectedDate, setSelectedDateState] = useState<string>(INITIAL_OPEN_DATE);
   const [menus, setMenus] = useState<MenuDay[]>(INITIAL_MENUS);
   const [ingredients, setIngredients] = useState<RecipeIngredient[]>(INITIAL_INGREDIENTS);
   const [cliMembers, setCliMembers] = useState<CliMember[]>(INITIAL_CLI_MEMBERS);
@@ -390,6 +452,21 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       created_at: '2026-11-23T15:00:00Z',
     },
   ]);
+
+  const availableDates = useMemo(() => getWeekOpenDates(selectedDate), [selectedDate]);
+
+  // S'assurer que les 6 inscriptions permanentes CLI existent pour tous les jours ouverts de la semaine affichée
+  useEffect(() => {
+    const weekDateStrings = availableDates.map((d) => d.date);
+    setReservations((prev) => {
+      const additions = createCliReservationsForDates(weekDateStrings, cliMembers, prev);
+      return additions.length > 0 ? [...prev, ...additions] : prev;
+    });
+  }, [availableDates, cliMembers]);
+
+  const setSelectedDate = (dateIso: string) => {
+    setSelectedDateState(dateIso);
+  };
 
   // Synchronisation initiale avec la base de données Supabase (ypbqpjcskybkzzhhehme)
   useEffect(() => {
@@ -417,7 +494,30 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           .select('*')
           .order('meal_date', { ascending: true });
         if (dbMenus && dbMenus.length > 0) {
-          setMenus(dbMenus as MenuDay[]);
+          setMenus((prev) => {
+            const byDate = new Map<string, MenuDay>();
+            for (const m of prev) byDate.set(m.meal_date, m);
+            for (const m of dbMenus as MenuDay[]) byDate.set(m.meal_date, m);
+            return Array.from(byDate.values()).sort((a, b) =>
+              a.meal_date.localeCompare(b.meal_date)
+            );
+          });
+        }
+
+        const { data: dbIngredients } = await supabase
+          .from('recipe_ingredients')
+          .select('*');
+        if (dbIngredients && dbIngredients.length > 0) {
+          const normalized = dbIngredients.map((ing) => ({
+            ...ing,
+            quantity_for_base: Number(ing.quantity_for_base),
+          })) as RecipeIngredient[];
+          setIngredients((prev) => {
+            const byId = new Map<string, RecipeIngredient>();
+            for (const item of prev) byId.set(item.id, item);
+            for (const item of normalized) byId.set(item.id, item);
+            return Array.from(byId.values());
+          });
         }
       } catch {
         // Fallback sur les données locales si hors-ligne
@@ -845,6 +945,12 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     dessertFr: string,
     baseServings: number
   ) => {
+    if (!isCafeteriaOpenDay(mealDate)) {
+      return {
+        ok: false,
+        messageFr: 'La cafétéria est ouverte uniquement le lundi, mardi, jeudi et vendredi.',
+      };
+    }
     if (!mainCourseFr.trim()) {
       return { ok: false, messageFr: 'Le plat principal est obligatoire.' };
     }
@@ -855,27 +961,71 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       };
     }
 
+    const existingMenu = menus.find((m) => m.meal_date === mealDate);
+    const menuId = existingMenu ? existingMenu.id : generateUuid();
+    const updatedMenu: MenuDay = {
+      id: menuId,
+      meal_date: mealDate,
+      composition_type: compositionType,
+      starter_fr: compositionType === 'starter_main' ? starterFr.trim() : null,
+      main_course_fr: mainCourseFr.trim(),
+      dessert_fr:
+        compositionType === 'main_dessert'
+          ? dessertFr.trim() || 'Dessert du jour'
+          : null,
+      notes_fr: existingMenu?.notes_fr ?? null,
+      recipe_base_servings: Math.max(1, baseServings),
+    };
+
     setMenus((prev) => {
       const exists = prev.some((m) => m.meal_date === mealDate);
-      const updatedMenu: MenuDay = {
-        id: exists ? prev.find((m) => m.meal_date === mealDate)!.id : `menu-${mealDate}`,
-        meal_date: mealDate,
-        composition_type: compositionType,
-        starter_fr: compositionType === 'starter_main' ? starterFr.trim() : null,
-        main_course_fr: mainCourseFr.trim(),
-        dessert_fr:
-          compositionType === 'main_dessert'
-            ? dessertFr.trim() || 'Dessert du jour'
-            : null,
-        notes_fr: null,
-        recipe_base_servings: Math.max(1, baseServings),
-      };
-      return exists
+      const next = exists
         ? prev.map((m) => (m.meal_date === mealDate ? updatedMenu : m))
         : [...prev, updatedMenu];
+      return next.sort((a, b) => a.meal_date.localeCompare(b.meal_date));
     });
 
-    return { ok: true, messageFr: `Le menu du ${mealDate} a bien été enregistré.` };
+    // Synchronisation best-effort avec Supabase
+    void (async () => {
+      try {
+        const { data } = await supabase
+          .from('menus')
+          .upsert(
+            {
+              id: updatedMenu.id,
+              meal_date: updatedMenu.meal_date,
+              composition_type: updatedMenu.composition_type,
+              starter_fr: updatedMenu.starter_fr,
+              main_course_fr: updatedMenu.main_course_fr,
+              dessert_fr: updatedMenu.dessert_fr,
+              notes_fr: updatedMenu.notes_fr,
+              recipe_base_servings: updatedMenu.recipe_base_servings,
+            },
+            { onConflict: 'meal_date' }
+          )
+          .select('id')
+          .single();
+        if (data?.id && data.id !== updatedMenu.id) {
+          const persistedId = data.id as string;
+          setMenus((prev) =>
+            prev.map((m) => (m.meal_date === mealDate ? { ...m, id: persistedId } : m))
+          );
+          setIngredients((prev) =>
+            prev.map((ing) =>
+              ing.menu_id === updatedMenu.id ? { ...ing, menu_id: persistedId } : ing
+            )
+          );
+        }
+      } catch {
+        // Fallback local si hors-ligne ou session démo
+      }
+    })();
+
+    return {
+      ok: true,
+      menuId,
+      messageFr: `Le menu du ${mealDate} a bien été enregistré.`,
+    };
   };
 
   const addRecipeIngredient = (
@@ -883,19 +1033,21 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     ingredientNameFr: string,
     quantityForBase: number,
     unit: string,
-    categoryFr: string
+    categoryFr: string,
+    overrideMenuId?: string
   ) => {
     const menu = menus.find((m) => m.meal_date === mealDate);
-    if (!menu) {
+    const targetMenuId = overrideMenuId ?? menu?.id;
+    if (!targetMenuId) {
       return { ok: false, messageFr: 'Veuillez d’abord enregistrer un menu pour ce jour.' };
     }
-    if (!ingredientNameFr.trim() || quantityForBase <= 0) {
+    if (!ingredientNameFr.trim() || Number.isNaN(quantityForBase) || quantityForBase <= 0) {
       return { ok: false, messageFr: 'Nom d’ingrédient et quantité valides requis.' };
     }
 
     const newIng: RecipeIngredient = {
-      id: `ing-${Date.now()}`,
-      menu_id: menu.id,
+      id: generateUuid(),
+      menu_id: targetMenuId,
       ingredient_name_fr: ingredientNameFr.trim(),
       quantity_for_base: quantityForBase,
       unit: unit.trim() || 'kg',
@@ -904,15 +1056,115 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
 
     setIngredients((prev) => [...prev, newIng]);
-    return { ok: true, messageFr: `Ingrédient « ${newIng.ingredient_name_fr} » ajouté à la recette.` };
+
+    void (async () => {
+      try {
+        await supabase.from('recipe_ingredients').insert({
+          id: newIng.id,
+          menu_id: newIng.menu_id,
+          ingredient_name_fr: newIng.ingredient_name_fr,
+          quantity_for_base: newIng.quantity_for_base,
+          unit: newIng.unit,
+          category_fr: newIng.category_fr,
+          is_checked: newIng.is_checked,
+        });
+      } catch {
+        // Fallback local
+      }
+    })();
+
+    return {
+      ok: true,
+      messageFr: `Ingrédient « ${newIng.ingredient_name_fr} » ajouté à la liste des courses.`,
+    };
+  };
+
+  const updateRecipeIngredient = (
+    ingredientId: string,
+    ingredientNameFr: string,
+    quantityForBase: number,
+    unit: string,
+    categoryFr?: string
+  ) => {
+    const trimmedName = ingredientNameFr.trim();
+    const trimmedUnit = unit.trim() || 'kg';
+    if (!trimmedName || Number.isNaN(quantityForBase) || quantityForBase <= 0) {
+      return { ok: false, messageFr: 'Nom d’ingrédient et quantité valides requis.' };
+    }
+
+    setIngredients((prev) =>
+      prev.map((ing) =>
+        ing.id === ingredientId
+          ? {
+              ...ing,
+              ingredient_name_fr: trimmedName,
+              quantity_for_base: quantityForBase,
+              unit: trimmedUnit,
+              category_fr: categoryFr?.trim() || ing.category_fr,
+            }
+          : ing
+      )
+    );
+
+    void (async () => {
+      try {
+        await supabase
+          .from('recipe_ingredients')
+          .update({
+            ingredient_name_fr: trimmedName,
+            quantity_for_base: quantityForBase,
+            unit: trimmedUnit,
+            ...(categoryFr ? { category_fr: categoryFr.trim() } : {}),
+          })
+          .eq('id', ingredientId);
+      } catch {
+        // Fallback local
+      }
+    })();
+
+    return { ok: true, messageFr: `Ingrédient « ${trimmedName} » mis à jour.` };
+  };
+
+  const deleteRecipeIngredient = (ingredientId: string) => {
+    const target = ingredients.find((ing) => ing.id === ingredientId);
+    setIngredients((prev) => prev.filter((ing) => ing.id !== ingredientId));
+
+    void (async () => {
+      try {
+        await supabase.from('recipe_ingredients').delete().eq('id', ingredientId);
+      } catch {
+        // Fallback local
+      }
+    })();
+
+    return {
+      ok: true,
+      messageFr: target
+        ? `Ingrédient « ${target.ingredient_name_fr} » retiré de la liste des courses.`
+        : 'Ingrédient retiré de la liste des courses.',
+    };
   };
 
   const toggleShoppingItemChecked = (ingredientId: string) => {
+    const current = ingredients.find((ing) => ing.id === ingredientId);
+    const nextChecked = current ? !current.is_checked : true;
+
     setIngredients((prev) =>
       prev.map((ing) =>
-        ing.id === ingredientId ? { ...ing, is_checked: !ing.is_checked } : ing
+        ing.id === ingredientId ? { ...ing, is_checked: nextChecked } : ing
       )
     );
+
+    void (async () => {
+      try {
+        await supabase
+          .from('recipe_ingredients')
+          .update({ is_checked: nextChecked })
+          .eq('id', ingredientId);
+      } catch {
+        // Fallback local
+      }
+    })();
   };
 
   const getScaledShoppingListForDate = (mealDate: string): ScaledShoppingItem[] => {
@@ -1075,7 +1327,7 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       users,
       selectedDate,
       setSelectedDate,
-      availableDates: INITIAL_DATES,
+      availableDates,
       menus,
       ingredients,
       cliMembers,
@@ -1095,6 +1347,8 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       registerClientManually,
       saveDailyMenu,
       addRecipeIngredient,
+      updateRecipeIngredient,
+      deleteRecipeIngredient,
       toggleShoppingItemChecked,
       getScaledShoppingListForDate,
       toggleCliReservationCancelled,
@@ -1109,6 +1363,7 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       currentUser,
       users,
       selectedDate,
+      availableDates,
       menus,
       ingredients,
       cliMembers,

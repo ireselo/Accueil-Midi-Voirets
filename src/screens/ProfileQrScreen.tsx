@@ -89,7 +89,7 @@ export const ProfileQrScreen: React.FC = () => {
         {userReservations.length === 0 ? (
           <Text style={styles.emptySubtitle}>
             Vous n’avez pas encore d’inscription active. Rendez-vous dans l’onglet « Menu &
-            Réservation » pour vous inscrire.
+            Inscription » pour vous inscrire.
           </Text>
         ) : (
           userReservations.map((res) => {
