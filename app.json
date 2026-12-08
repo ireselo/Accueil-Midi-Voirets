@@ -11,6 +11,14 @@
     },
     "android": {
       "package": "ch.voirets.accueilmidi"
+    },
+    "web": {
+      "name": "Accueil Midi-Voirets",
+      "shortName": "Midi-Voirets",
+      "lang": "fr",
+      "themeColor": "#15803D",
+      "backgroundColor": "#F4F6F8",
+      "favicon": "./public/favicon.png"
     }
   }
 }

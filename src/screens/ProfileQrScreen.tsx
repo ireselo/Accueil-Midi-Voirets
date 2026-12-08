@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { QrCodeMatrix } from '../components/QrCodeMatrix';
 import { useCafeteria } from '../context/CafeteriaContext';
 import { stitchTheme } from '../theme/stitchTheme';
 import { Reservation } from '../types/database';
@@ -77,10 +78,10 @@ export const ProfileQrScreen: React.FC = () => {
           </View>
         </View>
 
-        {/* Représentation visuelle du Code QR personnel */}
+        {/* Code QR personnel scannable */}
         <View style={styles.qrCodeBox}>
           <View style={styles.qrVisualSquare}>
-            <Text style={styles.qrVisualIcon}>▣ QR ▣</Text>
+            <QrCodeMatrix value={res.qr_code_token ?? res.id} size={172} />
             <Text style={styles.qrTokenMono}>{res.qr_code_token}</Text>
           </View>
           <Text style={styles.emailSentNote}>
@@ -288,21 +289,14 @@ const styles = StyleSheet.create({
     borderColor: stitchTheme.colors.border,
   },
   qrVisualSquare: {
-    width: 190,
-    height: 140,
-    borderWidth: 2,
-    borderColor: stitchTheme.colors.textPrimary,
-    borderRadius: stitchTheme.radius.sm,
+    borderWidth: 1.5,
+    borderColor: stitchTheme.colors.border,
+    borderRadius: stitchTheme.radius.md,
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 10,
-    backgroundColor: '#F8FAFC',
-  },
-  qrVisualIcon: {
-    fontSize: 24,
-    fontWeight: '900',
-    color: stitchTheme.colors.textPrimary,
-    marginBottom: 8,
+    padding: 12,
+    gap: 8,
+    backgroundColor: '#FFFFFF',
   },
   qrTokenMono: {
     fontSize: 11,

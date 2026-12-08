@@ -7,6 +7,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { WebQrScanner } from '../components/WebQrScanner';
 import { WeekDatePicker } from '../components/WeekDatePicker';
 import { useCafeteria } from '../context/CafeteriaContext';
 import { stitchTheme } from '../theme/stitchTheme';
@@ -307,29 +308,40 @@ export const StaffDashboardScreen: React.FC = () => {
               onPress={() => setShowQrInputBox((prev) => !prev)}
             >
               <Text style={styles.scanQrMainBtnText}>
-                ▣ Scanner le badge / QR Code
+                {showQrInputBox
+                  ? '✕ Fermer le scanner QR Code'
+                  : '▣ Scanner le badge / QR Code'}
               </Text>
             </Pressable>
 
             {showQrInputBox && (
-              <View style={styles.qrScannerDrawer}>
-                <TextInput
-                  style={[styles.input, { flex: 1 }]}
-                  placeholder="Code QR (ex: AMV-QR-20261123-LUCAS-12H00)"
-                  value={qrScanInput}
-                  onChangeText={setQrScanInput}
-                />
-                <Pressable
-                  style={styles.validateQrSmallBtn}
-                  onPress={() => {
-                    const res = confirmAttendanceByQr(qrScanInput);
+              <>
+                <WebQrScanner
+                  onScan={(token) => {
+                    const res = confirmAttendanceByQr(token);
                     setStatusMessage(res.messageFr);
-                    if (res.ok) setQrScanInput('');
                   }}
-                >
-                  <Text style={styles.validateQrSmallBtnText}>Confirmer</Text>
-                </Pressable>
-              </View>
+                  onClose={() => setShowQrInputBox(false)}
+                />
+                <View style={styles.qrScannerDrawer}>
+                  <TextInput
+                    style={[styles.input, { flex: 1 }]}
+                    placeholder="Ou saisir le code QR manuellement..."
+                    value={qrScanInput}
+                    onChangeText={setQrScanInput}
+                  />
+                  <Pressable
+                    style={styles.validateQrSmallBtn}
+                    onPress={() => {
+                      const res = confirmAttendanceByQr(qrScanInput);
+                      setStatusMessage(res.messageFr);
+                      if (res.ok) setQrScanInput('');
+                    }}
+                  >
+                    <Text style={styles.validateQrSmallBtnText}>Confirmer</Text>
+                  </Pressable>
+                </View>
+              </>
             )}
           </View>
 
