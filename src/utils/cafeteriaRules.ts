@@ -1,6 +1,12 @@
 // Règles métier et formatage en français (Suisse - CHF) pour Accueil Midi-Voirets
 
-import { ClosureReason, ClosureType, StaffRole, UserCategory } from '../types/database';
+import {
+  ClosureReason,
+  ClosureType,
+  PaymentRecord,
+  StaffRole,
+  UserCategory,
+} from '../types/database';
 
 export const USER_CATEGORY_LABELS_FR: Record<UserCategory, string> = {
   adult: 'Adulte',
@@ -14,6 +20,18 @@ export const USER_CATEGORY_PRICES_CHF: Record<UserCategory, number> = {
   student: 8.0,
   student_partial_subsidy: 4.0,
   student_full_subsidy: 0.0,
+};
+
+export const WALLET_TOPUP_MEAL_PRESETS = [2, 4, 8, 10] as const;
+
+export const PAYMENT_METHOD_LABELS_FR: Record<PaymentRecord['payment_method'], string> = {
+  twint_payrexx: 'Twint (Payrexx)',
+  free_subsidy: 'Subvention totale (0 CHF)',
+  manual_on_site: 'Paiement sur place',
+  cli_invoice: 'Facture CLI',
+  meal_credit: 'Crédit repas (annulation)',
+  wallet_balance: 'Solde du compte',
+  wallet_topup_twint: 'Recharge de solde (Twint)',
 };
 
 export const CLOSURE_REASON_LABELS_FR: Record<ClosureReason, string> = {

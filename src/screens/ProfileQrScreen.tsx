@@ -8,13 +8,26 @@ import {
   STAFF_ROLE_LABELS_FR,
   USER_CATEGORY_LABELS_FR,
   USER_CATEGORY_PRICES_CHF,
+  WALLET_TOPUP_MEAL_PRESETS,
   formatChf,
 } from '../utils/cafeteriaRules';
 import { formatDateDmy, toLocalIsoDate } from '../utils/dateUtils';
 
 export const ProfileQrScreen: React.FC = () => {
-  const { currentUser, reservations, payments, mealCredits } = useCafeteria();
+  const {
+    currentUser,
+    reservations,
+    payments,
+    mealCredits,
+    walletTransactions,
+    topUpWallet,
+  } = useCafeteria();
   const [showHistory, setShowHistory] = useState(false);
+  const [topUpMealsCount, setTopUpMealsCount] = useState<number>(4);
+  const [topUpFeedback, setTopUpFeedback] = useState<{
+    ok: boolean;
+    messageFr: string;
+  } | null>(null);
 
   if (!currentUser) {
     return (
@@ -25,6 +38,13 @@ export const ProfileQrScreen: React.FC = () => {
   }
 
   const todayIso = toLocalIsoDate();
+  const unitPriceChf = USER_CATEGORY_PRICES_CHF[currentUser.category];
+  const walletBalanceChf = currentUser.wallet_balance_chf ?? 0;
+  const walletRemainingMeals =
+    unitPriceChf > 0 ? Math.floor((walletBalanceChf + 0.0001) / unitPriceChf) : 0;
+  const topUpTotalChf = Number((topUpMealsCount * unitPriceChf).toFixed(2));
+  const userWalletTxs = walletTransactions.filter((tx) => tx.user_id === currentUser.id);
+
   const userReservations = reservations.filter(
     (r) => r.user_id === currentUser.id && r.status === 'confirmed'
   );
@@ -90,6 +110,8 @@ export const ProfileQrScreen: React.FC = () => {
             ✉️ E-mail de confirmation avec ce code QR envoyé à {currentUser.email}
             {payment?.payment_method === 'meal_credit'
               ? ' • Payé par crédit repas'
+              : payment?.payment_method === 'wallet_balance'
+              ? ' • Payé avec le solde du compte'
               : payment?.payrexx_transaction_id
               ? ` • Réf. Twint : ${payment.payrexx_transaction_id}`
               : ''}
@@ -130,7 +152,7 @@ export const ProfileQrScreen: React.FC = () => {
           <View style={styles.infoRow}>
             <Text style={styles.infoLabel}>Tarif repas :</Text>
             <Text style={[styles.infoValue, { color: stitchTheme.colors.primaryDark }]}>
-              {formatChf(USER_CATEGORY_PRICES_CHF[currentUser.category])}
+              {formatChf(unitPriceChf)}
             </Text>
           </View>
         </View>
@@ -150,6 +172,161 @@ export const ProfileQrScreen: React.FC = () => {
           </View>
         )}
       </View>
+
+      {/* Solde du compte & recharges par multiples du tarif repas */}
+      {unitPriceChf > 0 && (
+        <View style={styles.card}>
+          <View style={styles.walletHeaderRow}>
+            <View>
+              <Text style={styles.sectionTitle}>💳 Mon Solde & Recharges</Text>
+              <Text style={styles.subtitle}>
+                Rechargez votre compte par multiples de votre tarif repas (
+                {formatChf(unitPriceChf)}).
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.walletBalanceBanner}>
+            <View>
+              <Text style={styles.walletBannerLabel}>Solde disponible</Text>
+              <Text style={styles.walletBannerAmount}>{formatChf(walletBalanceChf)}</Text>
+            </View>
+            <View style={styles.walletMealsBadge}>
+              <Text style={styles.walletMealsBadgeText}>
+                {walletRemainingMeals} repas
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.topUpPresetsRow}>
+            {WALLET_TOPUP_MEAL_PRESETS.map((count) => {
+              const isSelected = topUpMealsCount === count;
+              return (
+                <Pressable
+                  key={count}
+                  onPress={() => setTopUpMealsCount(count)}
+                  style={[
+                    styles.topUpPresetChip,
+                    isSelected && styles.topUpPresetChipActive,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.topUpPresetMeals,
+                      isSelected && { color: '#FFFFFF' },
+                    ]}
+                  >
+                    {count} repas
+                  </Text>
+                  <Text
+                    style={[
+                      styles.topUpPresetChf,
+                      isSelected && { color: '#DCFCE7' },
+                    ]}
+                  >
+                    {formatChf(count * unitPriceChf)}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <View style={styles.stepperRow}>
+            <Pressable
+              onPress={() => setTopUpMealsCount((c) => Math.max(1, c - 1))}
+              style={styles.stepperBtn}
+            >
+              <Text style={styles.stepperBtnText}>−</Text>
+            </Pressable>
+            <View style={{ flex: 1, alignItems: 'center' }}>
+              <Text style={styles.stepperCountText}>
+                {topUpMealsCount} repas × {formatChf(unitPriceChf)}
+              </Text>
+              <Text style={styles.stepperTotalText}>
+                = {formatChf(topUpTotalChf)}
+              </Text>
+            </View>
+            <Pressable
+              onPress={() => setTopUpMealsCount((c) => Math.min(50, c + 1))}
+              style={styles.stepperBtn}
+            >
+              <Text style={styles.stepperBtnText}>+</Text>
+            </Pressable>
+          </View>
+
+          <Pressable
+            onPress={() => setTopUpFeedback(topUpWallet(topUpMealsCount))}
+            style={styles.topUpConfirmBtn}
+          >
+            <Text style={styles.topUpConfirmBtnText}>
+              ▣ Recharger via Twint (+{formatChf(topUpTotalChf)})
+            </Text>
+          </Pressable>
+
+          {topUpFeedback && (
+            <View
+              style={[
+                styles.feedbackBanner,
+                {
+                  backgroundColor: topUpFeedback.ok
+                    ? stitchTheme.colors.successLight
+                    : stitchTheme.colors.dangerLight,
+                },
+              ]}
+            >
+              <Text
+                style={{
+                  color: topUpFeedback.ok
+                    ? stitchTheme.colors.primaryDark
+                    : stitchTheme.colors.danger,
+                  fontWeight: '700',
+                  fontSize: 12,
+                }}
+              >
+                {topUpFeedback.messageFr}
+              </Text>
+            </View>
+          )}
+
+          {userWalletTxs.length > 0 && (
+            <View style={styles.walletTxSection}>
+              <Text style={styles.walletTxHeading}>
+                Historique du solde ({userWalletTxs.length})
+              </Text>
+              {userWalletTxs.slice(0, 8).map((tx) => {
+                const isCredit = tx.amount_chf > 0;
+                const dateDmy = formatDateDmy(tx.created_at.slice(0, 10));
+                return (
+                  <View key={tx.id} style={styles.infoRow}>
+                    <View style={{ flex: 1, paddingRight: 8 }}>
+                      <Text style={styles.infoValue}>{tx.description_fr}</Text>
+                      <Text style={styles.infoLabel}>
+                        {dateDmy}
+                        {tx.payrexx_transaction_id
+                          ? ` • Réf. ${tx.payrexx_transaction_id}`
+                          : ''}
+                      </Text>
+                    </View>
+                    <Text
+                      style={[
+                        styles.infoValue,
+                        {
+                          color: isCredit
+                            ? stitchTheme.colors.success
+                            : stitchTheme.colors.textPrimary,
+                        },
+                      ]}
+                    >
+                      {isCredit ? '+' : ''}
+                      {formatChf(tx.amount_chf)}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          )}
+        </View>
+      )}
 
       {/* Crédits repas suite à une annulation de service */}
       {userCredits.length > 0 && (
@@ -403,5 +580,138 @@ const styles = StyleSheet.create({
   },
   historyList: {
     marginTop: 4,
+  },
+  walletHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  walletBalanceBanner: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: stitchTheme.colors.primarySoft,
+    borderWidth: 1,
+    borderColor: stitchTheme.colors.primaryLight,
+    borderRadius: stitchTheme.radius.md,
+    padding: 12,
+    marginBottom: 12,
+  },
+  walletBannerLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: stitchTheme.colors.textSecondary,
+  },
+  walletBannerAmount: {
+    fontSize: 22,
+    fontWeight: '900',
+    color: stitchTheme.colors.primaryDark,
+    marginTop: 2,
+  },
+  walletMealsBadge: {
+    backgroundColor: stitchTheme.colors.primary,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: stitchTheme.radius.pill,
+  },
+  walletMealsBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  topUpPresetsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 10,
+  },
+  topUpPresetChip: {
+    flex: 1,
+    paddingVertical: 8,
+    paddingHorizontal: 6,
+    borderRadius: stitchTheme.radius.md,
+    borderWidth: 1,
+    borderColor: stitchTheme.colors.border,
+    backgroundColor: stitchTheme.colors.surfaceMuted,
+    alignItems: 'center',
+  },
+  topUpPresetChipActive: {
+    backgroundColor: stitchTheme.colors.primary,
+    borderColor: stitchTheme.colors.primary,
+  },
+  topUpPresetMeals: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: stitchTheme.colors.textPrimary,
+  },
+  topUpPresetChf: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: stitchTheme.colors.textSecondary,
+    marginTop: 2,
+  },
+  stepperRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: stitchTheme.colors.surfaceMuted,
+    padding: 8,
+    borderRadius: stitchTheme.radius.md,
+    borderWidth: 1,
+    borderColor: stitchTheme.colors.border,
+    marginBottom: 10,
+  },
+  stepperBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: stitchTheme.colors.surface,
+    borderWidth: 1,
+    borderColor: stitchTheme.colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepperBtnText: {
+    fontSize: 18,
+    fontWeight: '900',
+    color: stitchTheme.colors.textPrimary,
+  },
+  stepperCountText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: stitchTheme.colors.textSecondary,
+  },
+  stepperTotalText: {
+    fontSize: 15,
+    fontWeight: '900',
+    color: stitchTheme.colors.primaryDark,
+  },
+  topUpConfirmBtn: {
+    backgroundColor: stitchTheme.colors.primary,
+    paddingVertical: 11,
+    paddingHorizontal: 14,
+    borderRadius: stitchTheme.radius.md,
+    alignItems: 'center',
+  },
+  topUpConfirmBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  feedbackBanner: {
+    marginTop: 10,
+    padding: 10,
+    borderRadius: stitchTheme.radius.md,
+  },
+  walletTxSection: {
+    marginTop: 14,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: stitchTheme.colors.border,
+  },
+  walletTxHeading: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: stitchTheme.colors.textPrimary,
+    marginBottom: 6,
   },
 });

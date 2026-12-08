@@ -23,8 +23,9 @@ Application Web **PWA** et mobile (Android, iOS & navigateur) en **React Native 
   - **Élève** : `8.00 CHF` (numéro de classe obligatoire à l'inscription)
   - **Élève partiellement subventionné** : `4.00 CHF` (autorisé par l'administrateur)
   - **Élève totalement subventionné** : `0.00 CHF` (autorisé par l'administrateur)
-- **Paiement Twint (Payrexx), Code QR réel & Historique pliable** :
-  - Paiement via **Twint (Payrexx)** en CHF.
+- **Panier multi-jours, Solde rechargeable & Paiement Twint (Payrexx)** :
+  - **Panier multi-jours** : ajoutez plusieurs jours d'ouverture et horaires de service (`12h00` / `12h50`) au panier pour régler toutes vos inscriptions en **une seule transaction Twint** ou avec votre **solde du compte** (les crédits repas gratuits sont automatiquement déduits en priorité).
+  - **Recharge de solde par multiples exacts du tarif** : les utilisateurs peuvent créditer leur solde (`2`, `4`, `8`, `10` repas ou compteur `−`/`+`) uniquement par **multiples entiers de leur prix unitaire** (`10.00 CHF`, `8.00 CHF` ou `4.00 CHF`), avec historique détaillé dans l'onglet **Mon QR Code**.
   - Génération d'un **code QR personnel scannable** (ISO) pour chaque inscription, affiché dans l'onglet **Mon QR Code** (dates en `JJ-MM-AAAA`) et envoyé par e-mail de confirmation.
   - Les codes QR déjà validés ou passés sont automatiquement rangés dans une section pliable **« Historique des codes utilisés »**.
 - **Annulation de service (vacances / absence d'équipe), e-mails & crédits repas** :
@@ -69,6 +70,7 @@ Application Web **PWA** et mobile (Android, iOS & navigateur) en **React Native 
 - `supabase/migrations/20261117000001_initial_schema.sql` : Schéma PostgreSQL initial, fonctions RPC, délais (`Europe/Zurich`), quota de 40 places et politiques RLS.
 - `supabase/migrations/20261208000001_service_closures.sql` : Table `service_closures` et politiques RLS pour les jours annulés / vacances.
 - `supabase/migrations/20261208000002_meal_credits_and_cli_invoice_fix.sql` : Table `meal_credits` et exclusion des jours annulés dans les fonctions SQL CLI.
+- `supabase/migrations/20261208000003_wallet_balance_and_cart.sql` : Solde utilisateur (`wallet_balance_chf`), table `wallet_transactions` (recharges par multiples du tarif & débits) et nouveaux moyens de paiement.
 - `supabase/functions/create-payrexx-gateway/index.ts` : Edge Function d'initialisation du paiement Twint via Payrexx.
 - `supabase/functions/payrexx-webhook/index.ts` : Edge Function de confirmation Payrexx, génération du code QR et envoi d'e-mail.
 - `supabase/functions/notify-service-cancellation/index.ts` : Edge Function d'envoi d'e-mail en cas d'annulation de service (pique-nique autorisé ou fermeture totale + crédit repas).
@@ -79,8 +81,8 @@ Application Web **PWA** et mobile (Android, iOS & navigateur) en **React Native 
 - `src/components/QrCodeMatrix.tsx` : Générateur de code QR scannable (SVG web & natif).
 - `src/components/WebQrScanner.tsx` : Scanner de code QR via la caméra du navigateur (`jsqr`).
 - `src/theme/stitchTheme.ts` : Thème centralisé de l'interface.
-- `src/context/CafeteriaContext.tsx` : État global, crédits repas, annulations de service et synchronisation Supabase.
+- `src/context/CafeteriaContext.tsx` : État global, panier multi-jours, solde rechargeable, crédits repas, annulations de service et synchronisation Supabase.
 - `src/screens/AuthScreen.tsx` : Connexion / création de compte (Adulte / Élève avec numéro de classe) et sélection de profil démo.
-- `src/screens/MenuBookingScreen.tsx` : Onglet *Menu & Inscription*, jauge sur 40 places, crédits repas gratuits, avis de fermeture et paiement Twint.
-- `src/screens/ProfileQrScreen.tsx` : Profil personnel, crédits repas, codes QR scannables actifs et historique pliable.
+- `src/screens/MenuBookingScreen.tsx` : Onglet *Menu & Inscription*, jauge sur 40 places, panier multi-jours, recharge de solde par multiples du tarif, crédits repas gratuits et avis de fermeture.
+- `src/screens/ProfileQrScreen.tsx` : Profil personnel, solde & historique des recharges, crédits repas, codes QR scannables actifs et historique pliable.
 - `src/screens/StaffDashboardScreen.tsx` : Tableau de bord multi-rôles (Surveillant, Cuisinier, Civiliste, Comptable, Administrateur).

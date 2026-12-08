@@ -22,6 +22,7 @@ import {
 import {
   CLOSURE_REASON_LABELS_FR,
   CLOSURE_TYPE_LABELS_FR,
+  PAYMENT_METHOD_LABELS_FR,
   STAFF_ROLE_LABELS_FR,
   USER_CATEGORY_LABELS_FR,
   formatChf,
@@ -1134,7 +1135,7 @@ export const StaffDashboardScreen: React.FC = () => {
 
           <View style={styles.stitchCard}>
             <Text style={styles.bookingCardTitle}>
-              💳 Paiements Twint / Payrexx ({payments.length})
+              💳 Paiements Twint, Recharges & Solde ({payments.length})
             </Text>
             {payments.map((p) => {
               const payer = users.find((u) => u.id === p.user_id);
@@ -1145,7 +1146,8 @@ export const StaffDashboardScreen: React.FC = () => {
                       {payer ? `${payer.first_name} ${payer.last_name}` : 'Client'}
                     </Text>
                     <Text style={styles.dinerPriceLabel}>
-                      {p.payment_method} • Réf : {p.payrexx_transaction_id ?? 'Exonéré'}
+                      {PAYMENT_METHOD_LABELS_FR[p.payment_method]} • Réf :{' '}
+                      {p.payrexx_transaction_id ?? 'Exonéré'}
                     </Text>
                   </View>
                   <Text style={styles.scaledQtyHighlight}>{formatChf(p.amount_chf)}</Text>

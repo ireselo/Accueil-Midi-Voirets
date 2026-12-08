@@ -9,11 +9,13 @@ import {
   CLOSURE_TYPE_LABELS_FR,
   USER_CATEGORY_LABELS_FR,
   USER_CATEGORY_PRICES_CHF,
+  WALLET_TOPUP_MEAL_PRESETS,
   formatChf,
   isRegistrationOpenNow,
 } from '../utils/cafeteriaRules';
 import {
   addMonthsIso,
+  formatDateDmy,
   getDayMeta,
   getFridayOfWeekIso,
   getInitialOpenDate,
@@ -33,15 +35,32 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
     menus,
     reservations,
     closures,
+    cartItems,
     getDailyConfirmedCount,
     getRemainingDailyPlaces,
     getClosureForDate,
     getAvailableCreditsForUser,
+    addToCart,
+    removeFromCart,
+    clearCart,
+    topUpWallet,
+    checkoutCart,
+    bookWithWallet,
     bookAndPayWithTwint,
   } = useCafeteria();
 
   const [selectedService, setSelectedService] = useState<ServiceSlot>('12h50');
   const [bookingFeedback, setBookingFeedback] = useState<{
+    ok: boolean;
+    messageFr: string;
+  } | null>(null);
+  const [showTopUpPanel, setShowTopUpPanel] = useState(false);
+  const [topUpMealsCount, setTopUpMealsCount] = useState<number>(4);
+  const [walletFeedback, setWalletFeedback] = useState<{
+    ok: boolean;
+    messageFr: string;
+  } | null>(null);
+  const [cartFeedback, setCartFeedback] = useState<{
     ok: boolean;
     messageFr: string;
   } | null>(null);
@@ -73,6 +92,10 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
 
   const menuDates = useMemo(() => new Set(menus.map((m) => m.meal_date)), [menus]);
   const closedDates = useMemo(() => new Set(closures.map((c) => c.meal_date)), [closures]);
+  const cartDatesSet = useMemo(
+    () => new Set(cartItems.map((item) => item.meal_date)),
+    [cartItems]
+  );
 
   const currentMenu = menus.find((m) => m.meal_date === selectedDate);
   const currentClosure = getClosureForDate(selectedDate);
@@ -89,14 +112,30 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
       r.user_id === currentUser?.id &&
       r.status === 'confirmed'
   );
+  const cartItemToday = cartItems.find((item) => item.meal_date === selectedDate);
 
   const userPriceChf = currentUser
     ? USER_CATEGORY_PRICES_CHF[currentUser.category]
     : 8.0;
+  const walletBalanceChf = currentUser?.wallet_balance_chf ?? 0;
+  const walletRemainingMeals =
+    userPriceChf > 0 ? Math.floor((walletBalanceChf + 0.0001) / userPriceChf) : 0;
+  const topUpTotalChf = Number((topUpMealsCount * userPriceChf).toFixed(2));
 
   const availableCredits = currentUser ? getAvailableCreditsForUser(currentUser.id) : [];
   const willUseMealCredit = userPriceChf > 0 && availableCredits.length > 0;
   const effectivePriceChf = willUseMealCredit ? 0.0 : userPriceChf;
+  const canPayTodayWithWallet =
+    !willUseMealCredit && userPriceChf > 0 && walletBalanceChf + 0.0001 >= userPriceChf;
+
+  // Calculs du panier multi-jours
+  const cartCreditsApplied =
+    userPriceChf > 0 ? Math.min(availableCredits.length, cartItems.length) : 0;
+  const cartPaidMealsCount =
+    userPriceChf > 0 ? Math.max(0, cartItems.length - cartCreditsApplied) : 0;
+  const cartTotalToPayChf = Number((cartPaidMealsCount * userPriceChf).toFixed(2));
+  const canPayCartWithWallet =
+    cartTotalToPayChf > 0 && walletBalanceChf + 0.0001 >= cartTotalToPayChf;
 
   const dayMeta = useMemo(() => getDayMeta(selectedDate), [selectedDate]);
 
@@ -106,6 +145,57 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
       ok: result.ok,
       messageFr: result.messageFr,
     });
+  };
+
+  const handleBookWithWallet = () => {
+    const result = bookWithWallet(selectedDate, selectedService);
+    setBookingFeedback({
+      ok: result.ok,
+      messageFr: result.messageFr,
+    });
+  };
+
+  const handleToggleCartToday = () => {
+    if (cartItemToday && cartItemToday.service === selectedService) {
+      removeFromCart(selectedDate);
+      setBookingFeedback({
+        ok: true,
+        messageFr: `Repas du ${formatDateDmy(selectedDate)} retiré du panier.`,
+      });
+      return;
+    }
+    const result = addToCart(selectedDate, selectedService);
+    setBookingFeedback(result);
+    setCartFeedback(null);
+  };
+
+  const handleTopUp = () => {
+    const result = topUpWallet(topUpMealsCount);
+    setWalletFeedback(result);
+    if (result.ok) {
+      setCartFeedback(null);
+    }
+  };
+
+  const handleCheckoutCart = (paymentMode: 'twint' | 'wallet') => {
+    const result = checkoutCart(paymentMode);
+    setCartFeedback({
+      ok: result.ok,
+      messageFr: result.messageFr,
+    });
+    if (result.ok) {
+      setBookingFeedback(null);
+    }
+  };
+
+  const handleOpenTopUpForCart = () => {
+    if (userPriceChf > 0 && cartTotalToPayChf > walletBalanceChf) {
+      const missingChf = cartTotalToPayChf - walletBalanceChf;
+      const neededMeals = Math.max(1, Math.min(50, Math.ceil(missingChf / userPriceChf)));
+      setTopUpMealsCount(neededMeals);
+    }
+    setShowTopUpPanel(true);
+    setWalletFeedback(null);
   };
 
   return (
@@ -139,6 +229,148 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
               {willUseMealCredit ? '0.00 CHF' : formatChf(userPriceChf)}
             </Text>
           </View>
+        </View>
+      )}
+
+      {/* 1b. Barre Solde du compte + bouton Recharger (uniquement pour tarifs > 0 CHF) */}
+      {currentUser && userPriceChf > 0 && (
+        <View style={styles.walletStripCard}>
+          <View style={styles.walletStripTopRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.walletStripLabel}>💳 Mon solde cafétéria</Text>
+              <Text style={styles.walletStripBalance}>
+                {formatChf(walletBalanceChf)}{' '}
+                <Text style={styles.walletStripMeals}>
+                  ({walletRemainingMeals} repas)
+                </Text>
+              </Text>
+            </View>
+            {cartItems.length > 0 && (
+              <View style={styles.cartCountPill}>
+                <Text style={styles.cartCountPillText}>
+                  🛒 {cartItems.length}
+                </Text>
+              </View>
+            )}
+            <Pressable
+              onPress={() => {
+                setShowTopUpPanel((prev) => !prev);
+                setWalletFeedback(null);
+              }}
+              style={[
+                styles.topUpToggleBtn,
+                showTopUpPanel && styles.topUpToggleBtnActive,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.topUpToggleBtnText,
+                  showTopUpPanel && { color: stitchTheme.colors.primaryDark },
+                ]}
+              >
+                {showTopUpPanel ? 'Fermer' : '+ Recharger'}
+              </Text>
+            </Pressable>
+          </View>
+
+          {showTopUpPanel && (
+            <View style={styles.topUpDrawer}>
+              <Text style={styles.topUpDrawerTitle}>
+                Recharger mon compte (multiples de {formatChf(userPriceChf)})
+              </Text>
+              <Text style={styles.topUpDrawerHint}>
+                Choisissez un nombre de repas à créditer : le montant est toujours un multiple
+                exact de votre tarif ({formatChf(userPriceChf)} / repas).
+              </Text>
+
+              <View style={styles.topUpPresetsRow}>
+                {WALLET_TOPUP_MEAL_PRESETS.map((count) => {
+                  const isSelected = topUpMealsCount === count;
+                  return (
+                    <Pressable
+                      key={count}
+                      onPress={() => setTopUpMealsCount(count)}
+                      style={[
+                        styles.topUpPresetChip,
+                        isSelected && styles.topUpPresetChipActive,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.topUpPresetMeals,
+                          isSelected && { color: '#FFFFFF' },
+                        ]}
+                      >
+                        {count} repas
+                      </Text>
+                      <Text
+                        style={[
+                          styles.topUpPresetChf,
+                          isSelected && { color: '#DCFCE7' },
+                        ]}
+                      >
+                        {formatChf(count * userPriceChf)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <View style={styles.stepperRow}>
+                <Pressable
+                  onPress={() => setTopUpMealsCount((c) => Math.max(1, c - 1))}
+                  style={styles.stepperBtn}
+                >
+                  <Text style={styles.stepperBtnText}>−</Text>
+                </Pressable>
+                <View style={{ flex: 1, alignItems: 'center' }}>
+                  <Text style={styles.stepperCountText}>
+                    {topUpMealsCount} repas × {formatChf(userPriceChf)}
+                  </Text>
+                  <Text style={styles.stepperTotalText}>
+                    = {formatChf(topUpTotalChf)}
+                  </Text>
+                </View>
+                <Pressable
+                  onPress={() => setTopUpMealsCount((c) => Math.min(50, c + 1))}
+                  style={styles.stepperBtn}
+                >
+                  <Text style={styles.stepperBtnText}>+</Text>
+                </Pressable>
+              </View>
+
+              <Pressable onPress={handleTopUp} style={styles.topUpConfirmBtn}>
+                <Text style={styles.topUpConfirmBtnText}>
+                  ▣ Recharger via Twint (+{formatChf(topUpTotalChf)})
+                </Text>
+              </Pressable>
+
+              {walletFeedback && (
+                <View
+                  style={[
+                    styles.feedbackBanner,
+                    {
+                      backgroundColor: walletFeedback.ok
+                        ? stitchTheme.colors.successLight
+                        : stitchTheme.colors.dangerLight,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={{
+                      color: walletFeedback.ok
+                        ? stitchTheme.colors.primaryDark
+                        : stitchTheme.colors.danger,
+                      fontWeight: '700',
+                      fontSize: 12,
+                    }}
+                  >
+                    {walletFeedback.messageFr}
+                  </Text>
+                </View>
+              )}
+            </View>
+          )}
         </View>
       )}
 
@@ -184,6 +416,7 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
               r.user_id === currentUser?.id &&
               r.status === 'confirmed'
           );
+          const isInCart = cartDatesSet.has(d.date);
           const isDayOpen = !dayClosure && isRegistrationOpenNow(d.date);
           const isOutOfStudentRange =
             isStudentLimited &&
@@ -201,6 +434,7 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
               style={[
                 styles.dayVerticalPill,
                 dayClosure && !isSelected && styles.dayVerticalPillClosed,
+                isInCart && !isSelected && styles.dayVerticalPillInCart,
                 isSelected && styles.dayVerticalPillActive,
                 isOutOfStudentRange && { opacity: 0.45 },
               ]}
@@ -232,6 +466,8 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
                     ? { color: stitchTheme.colors.danger, fontWeight: '700' }
                     : isUserBooked
                     ? { color: stitchTheme.colors.primary, fontWeight: '700' }
+                    : isInCart
+                    ? { color: stitchTheme.colors.accentDark, fontWeight: '800' }
                     : !isDayOpen
                     ? { color: stitchTheme.colors.textMuted }
                     : null,
@@ -241,6 +477,8 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
                   ? 'Annulé'
                   : isUserBooked
                   ? '✓ Inscrit'
+                  : isInCart
+                  ? '🛒 Panier'
                   : isDayOpen
                   ? 'Ouvert'
                   : 'Clôturé'}
@@ -509,7 +747,7 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
           })}
         </View>
 
-        {/* Bouton principal Valider l'inscription + Prix CHF (Style Stitch) */}
+        {/* Boutons d'action : Ajouter au panier + Validation directe (Solde / Crédit / Twint) */}
         {userReservationToday ? (
           <View style={styles.alreadyRegisteredBanner}>
             <View style={{ flex: 1 }}>
@@ -525,42 +763,118 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
             </Pressable>
           </View>
         ) : (
-          <Pressable
-            onPress={handleBookAndPay}
-            disabled={remainingPlaces <= 0 || !isRegistrationOpen}
-            style={[
-              styles.validateMainBtn,
-              (remainingPlaces <= 0 || !isRegistrationOpen) && { opacity: 0.5 },
-            ]}
-          >
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <Text style={styles.validateBtnIcon}>{willUseMealCredit ? '🎟️' : '▣'}</Text>
-              <Text style={styles.validateBtnText}>
-                {currentClosure
-                  ? currentClosure.closure_type === 'picnic_allowed'
-                    ? 'Service annulé (pique-nique)'
-                    : 'Cafétéria fermée'
-                  : !isRegistrationOpen
-                  ? 'Inscriptions clôturées'
-                  : remainingPlaces <= 0
-                  ? 'Complet (40 / 40)'
-                  : willUseMealCredit
-                  ? 'Utiliser mon crédit repas (Gratuit)'
-                  : 'Valider l’inscription (Twint)'}
-              </Text>
-            </View>
-            <View style={styles.validateBtnPriceBox}>
-              <Text style={styles.validateBtnPriceText}>
-                {formatChf(effectivePriceChf)}
-              </Text>
-            </View>
-          </Pressable>
+          <View style={{ gap: 8 }}>
+            {/* Bouton Ajouter / Retirer du panier (uniquement si jour ouvert & places disponibles) */}
+            {!currentClosure && isRegistrationOpen && remainingPlaces > 0 && (
+              <Pressable
+                onPress={handleToggleCartToday}
+                style={[
+                  styles.addToCartBtn,
+                  cartItemToday &&
+                    cartItemToday.service === selectedService &&
+                    styles.addToCartBtnActive,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.addToCartBtnText,
+                    cartItemToday &&
+                      cartItemToday.service === selectedService && {
+                        color: stitchTheme.colors.accentDark,
+                      },
+                  ]}
+                >
+                  {cartItemToday
+                    ? cartItemToday.service === selectedService
+                      ? `✓ Dans le panier (${cartItemToday.service}) — Retirer`
+                      : `🛒 Mettre à jour dans le panier (${selectedService})`
+                    : `🛒 Ajouter ce jour au panier (${selectedService})`}
+                </Text>
+              </Pressable>
+            )}
+
+            {/* Paiement direct avec le solde du compte si suffisant */}
+            {canPayTodayWithWallet && !currentClosure && isRegistrationOpen && remainingPlaces > 0 && (
+              <Pressable
+                onPress={handleBookWithWallet}
+                style={styles.validateMainBtn}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                  <Text style={styles.validateBtnIcon}>💳</Text>
+                  <Text style={styles.validateBtnText}>
+                    Payer ce jour avec mon solde
+                  </Text>
+                </View>
+                <View style={styles.validateBtnPriceBox}>
+                  <Text style={styles.validateBtnPriceText}>
+                    {formatChf(userPriceChf)}
+                  </Text>
+                </View>
+              </Pressable>
+            )}
+
+            {/* Bouton principal Twint / Crédit / Subvention 0 CHF */}
+            <Pressable
+              onPress={handleBookAndPay}
+              disabled={remainingPlaces <= 0 || !isRegistrationOpen}
+              style={[
+                canPayTodayWithWallet ? styles.validateSecondaryBtn : styles.validateMainBtn,
+                (remainingPlaces <= 0 || !isRegistrationOpen) && { opacity: 0.5 },
+              ]}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                <Text
+                  style={[
+                    styles.validateBtnIcon,
+                    canPayTodayWithWallet && { color: stitchTheme.colors.primaryDark },
+                  ]}
+                >
+                  {willUseMealCredit ? '🎟️' : '▣'}
+                </Text>
+                <Text
+                  style={[
+                    styles.validateBtnText,
+                    canPayTodayWithWallet && { color: stitchTheme.colors.primaryDark },
+                  ]}
+                >
+                  {currentClosure
+                    ? currentClosure.closure_type === 'picnic_allowed'
+                      ? 'Service annulé (pique-nique)'
+                      : 'Cafétéria fermée'
+                    : !isRegistrationOpen
+                    ? 'Inscriptions clôturées'
+                    : remainingPlaces <= 0
+                    ? 'Complet (40 / 40)'
+                    : willUseMealCredit
+                    ? 'Utiliser mon crédit repas (Gratuit)'
+                    : userPriceChf === 0
+                    ? 'Valider l’inscription (Gratuit)'
+                    : 'Payer ce jour via Twint'}
+                </Text>
+              </View>
+              <View
+                style={[
+                  styles.validateBtnPriceBox,
+                  canPayTodayWithWallet && { backgroundColor: stitchTheme.colors.primaryLight },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.validateBtnPriceText,
+                    canPayTodayWithWallet && { color: stitchTheme.colors.primaryDark },
+                  ]}
+                >
+                  {formatChf(effectivePriceChf)}
+                </Text>
+              </View>
+            </Pressable>
+          </View>
         )}
 
         {/* Barre d'infos sous le bouton (comme sur le design Stitch) */}
         <View style={styles.bottomMicroInfoRow}>
-          <Text style={styles.microInfoItem}>💳 Paiement Twint (Payrexx)</Text>
-          <Text style={styles.microInfoItem}>✉️ E-mail de confirmation</Text>
+          <Text style={styles.microInfoItem}>💳 Solde ou Twint</Text>
+          <Text style={styles.microInfoItem}>🛒 Paiement groupé</Text>
           <Text style={styles.microInfoItem}>▣ QR Direct</Text>
         </View>
 
@@ -590,6 +904,192 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
         )}
       </View>
 
+      {/* 4b. Carte "Mon Panier" (paiement groupé de plusieurs jours en 1 fois ou via solde) */}
+      {(cartItems.length > 0 || cartFeedback) && (
+        <View style={styles.cartCard}>
+          <View style={styles.cartHeaderRow}>
+            <Text style={styles.cartTitle}>
+              🛒 Mon Panier ({cartItems.length} repas)
+            </Text>
+            {cartItems.length > 0 && (
+              <Pressable
+                onPress={() => {
+                  clearCart();
+                  setCartFeedback(null);
+                }}
+              >
+                <Text style={styles.cartClearLink}>Vider</Text>
+              </Pressable>
+            )}
+          </View>
+
+          {cartItems.length > 0 && (
+            <>
+              <Text style={styles.cartSubtitle}>
+                Payez toutes vos inscriptions en une seule transaction Twint ou avec votre solde.
+              </Text>
+
+              <View style={styles.cartItemsList}>
+                {cartItems.map((item) => {
+                  const meta = getDayMeta(item.meal_date);
+                  return (
+                    <View key={item.meal_date} style={styles.cartItemRow}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.cartItemDate}>
+                          {meta.shortDay} {formatDateDmy(item.meal_date)}
+                        </Text>
+                        <Text style={styles.cartItemService}>
+                          Service de {item.service} • {formatChf(userPriceChf)}
+                        </Text>
+                      </View>
+                      <Pressable
+                        onPress={() => removeFromCart(item.meal_date)}
+                        style={styles.cartRemoveBtn}
+                      >
+                        <Text style={styles.cartRemoveBtnText}>✕</Text>
+                      </Pressable>
+                    </View>
+                  );
+                })}
+              </View>
+
+              <View style={styles.cartSummaryBox}>
+                <View style={styles.cartSummaryRow}>
+                  <Text style={styles.cartSummaryLabel}>
+                    Repas sélectionnés ({cartItems.length})
+                  </Text>
+                  <Text style={styles.cartSummaryValue}>
+                    {formatChf(cartItems.length * userPriceChf)}
+                  </Text>
+                </View>
+                {cartCreditsApplied > 0 && (
+                  <View style={styles.cartSummaryRow}>
+                    <Text style={[styles.cartSummaryLabel, { color: stitchTheme.colors.primaryDark }]}>
+                      🎟️ Crédits repas appliqués ({cartCreditsApplied})
+                    </Text>
+                    <Text style={[styles.cartSummaryValue, { color: stitchTheme.colors.primaryDark }]}>
+                      −{formatChf(cartCreditsApplied * userPriceChf)}
+                    </Text>
+                  </View>
+                )}
+                <View style={[styles.cartSummaryRow, styles.cartTotalRow]}>
+                  <Text style={styles.cartTotalLabel}>Total à payer</Text>
+                  <Text style={styles.cartTotalValue}>
+                    {formatChf(cartTotalToPayChf)}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={{ gap: 8, marginTop: 10 }}>
+                {cartTotalToPayChf === 0 ? (
+                  <Pressable
+                    onPress={() => handleCheckoutCart('twint')}
+                    style={styles.validateMainBtn}
+                  >
+                    <Text style={styles.validateBtnText}>
+                      ✓ Confirmer les {cartItems.length} inscriptions
+                    </Text>
+                    <View style={styles.validateBtnPriceBox}>
+                      <Text style={styles.validateBtnPriceText}>0.00 CHF</Text>
+                    </View>
+                  </Pressable>
+                ) : (
+                  <>
+                    {canPayCartWithWallet && (
+                      <Pressable
+                        onPress={() => handleCheckoutCart('wallet')}
+                        style={styles.validateMainBtn}
+                      >
+                        <Text style={styles.validateBtnText}>
+                          💳 Payer le panier avec mon solde
+                        </Text>
+                        <View style={styles.validateBtnPriceBox}>
+                          <Text style={styles.validateBtnPriceText}>
+                            {formatChf(cartTotalToPayChf)}
+                          </Text>
+                        </View>
+                      </Pressable>
+                    )}
+
+                    <Pressable
+                      onPress={() => handleCheckoutCart('twint')}
+                      style={
+                        canPayCartWithWallet
+                          ? styles.validateSecondaryBtn
+                          : styles.validateMainBtn
+                      }
+                    >
+                      <Text
+                        style={[
+                          styles.validateBtnText,
+                          canPayCartWithWallet && { color: stitchTheme.colors.primaryDark },
+                        ]}
+                      >
+                        ▣ Payer en 1 fois via Twint
+                      </Text>
+                      <View
+                        style={[
+                          styles.validateBtnPriceBox,
+                          canPayCartWithWallet && {
+                            backgroundColor: stitchTheme.colors.primaryLight,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.validateBtnPriceText,
+                            canPayCartWithWallet && { color: stitchTheme.colors.primaryDark },
+                          ]}
+                        >
+                          {formatChf(cartTotalToPayChf)}
+                        </Text>
+                      </View>
+                    </Pressable>
+
+                    {!canPayCartWithWallet && (
+                      <Pressable
+                        onPress={handleOpenTopUpForCart}
+                        style={styles.cartTopUpHintBtn}
+                      >
+                        <Text style={styles.cartTopUpHintText}>
+                          Solde actuel : {formatChf(walletBalanceChf)} • Appuyer pour recharger
+                          en multiples de {formatChf(userPriceChf)}
+                        </Text>
+                      </Pressable>
+                    )}
+                  </>
+                )}
+              </View>
+            </>
+          )}
+
+          {cartFeedback && (
+            <View
+              style={[
+                styles.feedbackBanner,
+                {
+                  backgroundColor: cartFeedback.ok
+                    ? stitchTheme.colors.successLight
+                    : stitchTheme.colors.dangerLight,
+                },
+              ]}
+            >
+              <Text
+                style={{
+                  color: cartFeedback.ok
+                    ? stitchTheme.colors.primaryDark
+                    : stitchTheme.colors.danger,
+                  fontWeight: '700',
+                  fontSize: 12,
+                }}
+              >
+                {cartFeedback.messageFr}
+              </Text>
+            </View>
+          )}
+        </View>
+      )}
+
       {/* 5. Section "Jours suivants" (Style Stitch) */}
       <View style={styles.nextDaysCard}>
         <View style={styles.nextDaysHeader}>
@@ -606,6 +1106,7 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
               r.user_id === currentUser?.id &&
               r.status === 'confirmed'
           );
+          const isInCart = cartDatesSet.has(d.date);
 
           return (
             <Pressable
@@ -652,6 +1153,8 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
                     ? { backgroundColor: stitchTheme.colors.dangerLight }
                     : isBooked
                     ? { backgroundColor: '#DBEAFE' }
+                    : isInCart
+                    ? { backgroundColor: stitchTheme.colors.accentSoft }
                     : null,
                 ]}
               >
@@ -662,10 +1165,18 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
                       ? { color: stitchTheme.colors.danger }
                       : isBooked
                       ? { color: '#1D4ED8' }
+                      : isInCart
+                      ? { color: stitchTheme.colors.accentDark }
                       : null,
                   ]}
                 >
-                  {dayClosure ? 'Annulé' : isBooked ? '✓ Inscrit' : 'Voir'}
+                  {dayClosure
+                    ? 'Annulé'
+                    : isBooked
+                    ? '✓ Inscrit'
+                    : isInCart
+                    ? '🛒 Panier'
+                    : 'Voir'}
                 </Text>
               </View>
             </Pressable>
@@ -1232,5 +1743,305 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     color: stitchTheme.colors.textSecondary,
+  },
+  walletStripCard: {
+    backgroundColor: stitchTheme.colors.surface,
+    borderRadius: stitchTheme.radius.lg,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: stitchTheme.colors.border,
+    gap: 10,
+  },
+  walletStripTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  walletStripLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: stitchTheme.colors.textMuted,
+  },
+  walletStripBalance: {
+    fontSize: 16,
+    fontWeight: '900',
+    color: stitchTheme.colors.textPrimary,
+    marginTop: 1,
+  },
+  walletStripMeals: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: stitchTheme.colors.textSecondary,
+  },
+  cartCountPill: {
+    backgroundColor: stitchTheme.colors.accentSoft,
+    borderWidth: 1,
+    borderColor: '#FDBA74',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: stitchTheme.radius.pill,
+  },
+  cartCountPillText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: stitchTheme.colors.accentDark,
+  },
+  topUpToggleBtn: {
+    backgroundColor: stitchTheme.colors.primary,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: stitchTheme.radius.md,
+  },
+  topUpToggleBtnActive: {
+    backgroundColor: stitchTheme.colors.primarySoft,
+    borderWidth: 1,
+    borderColor: stitchTheme.colors.primary,
+  },
+  topUpToggleBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  topUpDrawer: {
+    borderTopWidth: 1,
+    borderTopColor: stitchTheme.colors.surfaceMuted,
+    paddingTop: 10,
+    gap: 10,
+  },
+  topUpDrawerTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: stitchTheme.colors.textPrimary,
+  },
+  topUpDrawerHint: {
+    fontSize: 11,
+    color: stitchTheme.colors.textSecondary,
+    lineHeight: 16,
+  },
+  topUpPresetsRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  topUpPresetChip: {
+    flex: 1,
+    paddingVertical: 8,
+    paddingHorizontal: 6,
+    borderRadius: stitchTheme.radius.md,
+    borderWidth: 1,
+    borderColor: stitchTheme.colors.border,
+    backgroundColor: stitchTheme.colors.surfaceMuted,
+    alignItems: 'center',
+  },
+  topUpPresetChipActive: {
+    backgroundColor: stitchTheme.colors.primary,
+    borderColor: stitchTheme.colors.primary,
+  },
+  topUpPresetMeals: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: stitchTheme.colors.textPrimary,
+  },
+  topUpPresetChf: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: stitchTheme.colors.textSecondary,
+    marginTop: 2,
+  },
+  stepperRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: stitchTheme.colors.surfaceMuted,
+    padding: 8,
+    borderRadius: stitchTheme.radius.md,
+    borderWidth: 1,
+    borderColor: stitchTheme.colors.border,
+  },
+  stepperBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: stitchTheme.colors.surface,
+    borderWidth: 1,
+    borderColor: stitchTheme.colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepperBtnText: {
+    fontSize: 18,
+    fontWeight: '900',
+    color: stitchTheme.colors.textPrimary,
+  },
+  stepperCountText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: stitchTheme.colors.textSecondary,
+  },
+  stepperTotalText: {
+    fontSize: 15,
+    fontWeight: '900',
+    color: stitchTheme.colors.primaryDark,
+  },
+  topUpConfirmBtn: {
+    backgroundColor: stitchTheme.colors.primary,
+    paddingVertical: 11,
+    paddingHorizontal: 14,
+    borderRadius: stitchTheme.radius.md,
+    alignItems: 'center',
+  },
+  topUpConfirmBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  dayVerticalPillInCart: {
+    backgroundColor: stitchTheme.colors.accentSoft,
+    borderColor: '#FDBA74',
+  },
+  addToCartBtn: {
+    backgroundColor: stitchTheme.colors.surfaceMuted,
+    borderWidth: 1.5,
+    borderColor: stitchTheme.colors.border,
+    paddingVertical: 11,
+    paddingHorizontal: 14,
+    borderRadius: stitchTheme.radius.lg,
+    alignItems: 'center',
+  },
+  addToCartBtnActive: {
+    backgroundColor: stitchTheme.colors.accentSoft,
+    borderColor: '#FDBA74',
+  },
+  addToCartBtnText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: stitchTheme.colors.textPrimary,
+  },
+  validateSecondaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: stitchTheme.colors.primarySoft,
+    borderWidth: 1.5,
+    borderColor: stitchTheme.colors.primary,
+    paddingVertical: 11,
+    paddingHorizontal: 16,
+    borderRadius: stitchTheme.radius.lg,
+  },
+  cartCard: {
+    backgroundColor: stitchTheme.colors.surface,
+    borderRadius: stitchTheme.radius.xl,
+    padding: 16,
+    borderWidth: 1.5,
+    borderColor: stitchTheme.colors.primary,
+  },
+  cartHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 4,
+  },
+  cartTitle: {
+    fontSize: 16,
+    fontWeight: '900',
+    color: stitchTheme.colors.textPrimary,
+  },
+  cartClearLink: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: stitchTheme.colors.danger,
+  },
+  cartSubtitle: {
+    fontSize: 12,
+    color: stitchTheme.colors.textSecondary,
+    marginBottom: 10,
+  },
+  cartItemsList: {
+    gap: 6,
+    marginBottom: 10,
+  },
+  cartItemRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: stitchTheme.colors.surfaceMuted,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: stitchTheme.radius.md,
+    borderWidth: 1,
+    borderColor: stitchTheme.colors.border,
+  },
+  cartItemDate: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: stitchTheme.colors.textPrimary,
+  },
+  cartItemService: {
+    fontSize: 11,
+    color: stitchTheme.colors.textSecondary,
+    marginTop: 1,
+  },
+  cartRemoveBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: stitchTheme.colors.dangerLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cartRemoveBtnText: {
+    color: stitchTheme.colors.danger,
+    fontWeight: '900',
+    fontSize: 12,
+  },
+  cartSummaryBox: {
+    backgroundColor: stitchTheme.colors.surfaceMuted,
+    padding: 10,
+    borderRadius: stitchTheme.radius.md,
+    gap: 4,
+  },
+  cartSummaryRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  cartSummaryLabel: {
+    fontSize: 12,
+    color: stitchTheme.colors.textSecondary,
+    fontWeight: '600',
+  },
+  cartSummaryValue: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: stitchTheme.colors.textPrimary,
+  },
+  cartTotalRow: {
+    borderTopWidth: 1,
+    borderTopColor: stitchTheme.colors.border,
+    paddingTop: 6,
+    marginTop: 4,
+  },
+  cartTotalLabel: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: stitchTheme.colors.textPrimary,
+  },
+  cartTotalValue: {
+    fontSize: 16,
+    fontWeight: '900',
+    color: stitchTheme.colors.primaryDark,
+  },
+  cartTopUpHintBtn: {
+    backgroundColor: stitchTheme.colors.accentSoft,
+    borderWidth: 1,
+    borderColor: '#FDBA74',
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+    borderRadius: stitchTheme.radius.md,
+    alignItems: 'center',
+  },
+  cartTopUpHintText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: stitchTheme.colors.accentDark,
+    textAlign: 'center',
   },
 });

@@ -55,6 +55,7 @@ export interface UserProfile {
   category: UserCategory;
   class_number: string | null;
   staff_roles: StaffRole[];
+  wallet_balance_chf: number;
   created_at: string;
 }
 
@@ -129,7 +130,9 @@ export interface PaymentRecord {
     | 'free_subsidy'
     | 'manual_on_site'
     | 'cli_invoice'
-    | 'meal_credit';
+    | 'meal_credit'
+    | 'wallet_balance'
+    | 'wallet_topup_twint';
   status: PaymentStatus;
   payrexx_gateway_id: string | null;
   payrexx_reference_id: string | null;
@@ -179,5 +182,23 @@ export interface MealCredit {
   used_reservation_id: string | null;
   used_meal_date: string | null;
   used_at: string | null;
+  created_at: string;
+}
+
+export interface CartItem {
+  meal_date: string; // YYYY-MM-DD
+  service: ServiceSlot;
+}
+
+export type WalletTransactionType = 'topup_twint' | 'meal_debit';
+
+export interface WalletTransaction {
+  id: string;
+  user_id: string;
+  tx_type: WalletTransactionType;
+  amount_chf: number; // positif pour recharge, négatif pour débit
+  meals_count: number;
+  description_fr: string;
+  payrexx_transaction_id: string | null;
   created_at: string;
 }
