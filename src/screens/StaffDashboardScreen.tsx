@@ -31,6 +31,7 @@ import {
   formatDateDmy,
   getDayMeta,
   isOpenCafeteriaDayIso,
+  parseDateDmyToIso,
 } from '../utils/dateUtils';
 
 const ALL_STAFF_ROLES: StaffRole[] = [
@@ -127,24 +128,28 @@ export const StaffDashboardScreen: React.FC = () => {
   const [cliPriceInput, setCliPriceInput] = useState(
     String(settings.cli_meal_price_chf)
   );
-  const [invoiceStart, setInvoiceStart] = useState('2026-11-01');
-  const [invoiceEnd, setInvoiceEnd] = useState('2026-11-30');
+  const [invoiceStart, setInvoiceStart] = useState('01-11-2026');
+  const [invoiceEnd, setInvoiceEnd] = useState('30-11-2026');
 
   // Recherche d'utilisateurs dans l'onglet Administrateur
   const [adminUserSearch, setAdminUserSearch] = useState('');
 
-  // États Annulation de service / Vacances (Administrateur)
+  // États Annulation de service / Vacances (Administrateur — format JJ-MM-AAAA)
   const [closureScope, setClosureScope] = useState<'single' | 'range'>('single');
-  const [closureRangeStart, setClosureRangeStart] = useState(selectedDate);
-  const [closureRangeEnd, setClosureRangeEnd] = useState(addDaysIso(selectedDate, 4));
+  const [closureRangeStart, setClosureRangeStart] = useState(
+    formatDateDmy(selectedDate)
+  );
+  const [closureRangeEnd, setClosureRangeEnd] = useState(
+    formatDateDmy(addDaysIso(selectedDate, 4))
+  );
   const [closureReason, setClosureReason] = useState<ClosureReason>('no_staff');
   const [closureType, setClosureType] = useState<ClosureType>('picnic_allowed');
   const [closureNoteInput, setClosureNoteInput] = useState('');
   const [isCancellingService, setIsCancellingService] = useState(false);
 
   useEffect(() => {
-    setClosureRangeStart(selectedDate);
-    setClosureRangeEnd(addDaysIso(selectedDate, 4));
+    setClosureRangeStart(formatDateDmy(selectedDate));
+    setClosureRangeEnd(formatDateDmy(addDaysIso(selectedDate, 4)));
   }, [selectedDate]);
 
   const menuDates = useMemo(() => new Set(menus.map((m) => m.meal_date)), [menus]);
@@ -155,12 +160,12 @@ export const StaffDashboardScreen: React.FC = () => {
     if (closureScope === 'single') {
       return isOpenCafeteriaDayIso(selectedDate) ? [selectedDate] : [];
     }
-    const isoRe = /^\d{4}-\d{2}-\d{2}$/;
-    if (!isoRe.test(closureRangeStart) || !isoRe.test(closureRangeEnd)) return [];
-    if (closureRangeEnd < closureRangeStart) return [];
+    const startIso = parseDateDmyToIso(closureRangeStart);
+    const endIso = parseDateDmyToIso(closureRangeEnd);
+    if (!startIso || !endIso || endIso < startIso) return [];
     const list: string[] = [];
-    let cursor = closureRangeStart;
-    for (let i = 0; i <= 90 && cursor <= closureRangeEnd; i++) {
+    let cursor = startIso;
+    for (let i = 0; i <= 90 && cursor <= endIso; i++) {
       if (isOpenCafeteriaDayIso(cursor)) list.push(cursor);
       cursor = addDaysIso(cursor, 1);
     }
@@ -1081,20 +1086,28 @@ export const StaffDashboardScreen: React.FC = () => {
                 style={[styles.input, { flex: 1 }]}
                 value={invoiceStart}
                 onChangeText={setInvoiceStart}
-                placeholder="Début YYYY-MM-DD"
+                placeholder="Début JJ-MM-AAAA"
               />
               <TextInput
                 style={[styles.input, { flex: 1 }]}
                 value={invoiceEnd}
                 onChangeText={setInvoiceEnd}
-                placeholder="Fin YYYY-MM-DD"
+                placeholder="Fin JJ-MM-AAAA"
               />
             </View>
 
             <Pressable
               style={[styles.scanQrMainBtn, { marginTop: 10 }]}
               onPress={() => {
-                const res = generateCliInvoiceForPeriod(invoiceStart, invoiceEnd);
+                const startIso = parseDateDmyToIso(invoiceStart);
+                const endIso = parseDateDmyToIso(invoiceEnd);
+                if (!startIso || !endIso || endIso < startIso) {
+                  setStatusMessage(
+                    'Veuillez saisir une période valide au format JJ-MM-AAAA (ex: 01-12-2026).'
+                  );
+                  return;
+                }
+                const res = generateCliInvoiceForPeriod(startIso, endIso);
                 setStatusMessage(res.messageFr);
               }}
             >
@@ -1108,8 +1121,8 @@ export const StaffDashboardScreen: React.FC = () => {
                 <View style={{ flex: 1 }}>
                   <Text style={styles.dinerCardName}>Facture {inv.invoice_number}</Text>
                   <Text style={styles.dinerPriceLabel}>
-                    Du {inv.period_start} au {inv.period_end} • {inv.total_meals_attended}{' '}
-                    repas présents × {formatChf(inv.unit_price_chf)}
+                    Du {formatDateDmy(inv.period_start)} au {formatDateDmy(inv.period_end)} •{' '}
+                    {inv.total_meals_attended} repas présents × {formatChf(inv.unit_price_chf)}
                   </Text>
                 </View>
                 <Text style={styles.scaledQtyHighlight}>
@@ -1246,21 +1259,21 @@ export const StaffDashboardScreen: React.FC = () => {
             {closureScope === 'range' && (
               <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.fieldLabel}>Du (AAAA-MM-JJ)</Text>
+                  <Text style={styles.fieldLabel}>Du (JJ-MM-AAAA)</Text>
                   <TextInput
                     style={styles.input}
                     value={closureRangeStart}
                     onChangeText={setClosureRangeStart}
-                    placeholder="2026-12-21"
+                    placeholder="21-12-2026"
                   />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.fieldLabel}>Au (AAAA-MM-JJ)</Text>
+                  <Text style={styles.fieldLabel}>Au (JJ-MM-AAAA)</Text>
                   <TextInput
                     style={styles.input}
                     value={closureRangeEnd}
                     onChangeText={setClosureRangeEnd}
-                    placeholder="2027-01-03"
+                    placeholder="03-01-2027"
                   />
                 </View>
               </View>

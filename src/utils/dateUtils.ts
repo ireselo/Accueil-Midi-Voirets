@@ -115,6 +115,32 @@ export function formatDateDmy(dateIso: string): string {
 }
 
 /**
+ * Convertit une date JJ-MM-AAAA (ou JJ/MM/AAAA, JJ.MM.AAAA) en ISO YYYY-MM-DD.
+ * Retourne null si la date est invalide (ex: 31-02-2027).
+ */
+export function parseDateDmyToIso(dmyInput: string): string | null {
+  const cleaned = dmyInput.trim();
+  const match = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/.exec(cleaned);
+  if (!match) return null;
+
+  const day = Number(match[1]);
+  const month = Number(match[2]);
+  const year = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  return `${year}-${pad2(month)}-${pad2(day)}`;
+}
+
+/**
  * Convertit YYYY-MM-DD en Date UTC (00:00:00Z) pour des calculs sans décalage horaire
  */
 export function parseIsoDateUtc(dateIso: string): Date {
