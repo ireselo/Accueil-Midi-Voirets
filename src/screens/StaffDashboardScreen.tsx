@@ -14,6 +14,7 @@ import { stitchTheme } from '../theme/stitchTheme';
 import {
   ClosureReason,
   ClosureType,
+  ManualPaymentMode,
   MenuCompositionType,
   ServiceSlot,
   StaffRole,
@@ -25,6 +26,7 @@ import {
   PAYMENT_METHOD_LABELS_FR,
   STAFF_ROLE_LABELS_FR,
   USER_CATEGORY_LABELS_FR,
+  USER_CATEGORY_PRICES_CHF,
   formatChf,
 } from '../utils/cafeteriaRules';
 import {
@@ -59,9 +61,11 @@ export const StaffDashboardScreen: React.FC = () => {
     closures,
     getDailyConfirmedCount,
     getClosureForDate,
+    getAvailableCreditsForUser,
     confirmAttendanceByQr,
     toggleCliAttendanceManual,
     registerClientManually,
+    markManualPaymentPaid,
     saveDailyMenu,
     addRecipeIngredient,
     updateRecipeIngredient,
@@ -88,9 +92,13 @@ export const StaffDashboardScreen: React.FC = () => {
   const [qrScanInput, setQrScanInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [serviceFilter, setServiceFilter] = useState<'ALL' | '12h00' | '12h50' | 'CLI'>('ALL');
+  const [manualClientMode, setManualClientMode] = useState<'existing' | 'guest'>('existing');
+  const [manualUserSearch, setManualUserSearch] = useState('');
+  const [selectedManualUserId, setSelectedManualUserId] = useState<string | null>(null);
   const [manualGuestName, setManualGuestName] = useState('');
   const [manualService, setManualService] = useState<ServiceSlot>('12h00');
   const [manualCategory, setManualCategory] = useState<UserCategory>('student');
+  const [manualPaymentMode, setManualPaymentMode] = useState<ManualPaymentMode>('manual_cash');
 
   // États Cuisine & Ajout (Cuisinier - Style Stitch)
   const currentMenu = menus.find((m) => m.meal_date === selectedDate);
@@ -244,6 +252,34 @@ export const StaffDashboardScreen: React.FC = () => {
         return haystack.includes(normalizedAdminQuery);
       })
     : users;
+
+  // Filtrage des utilisateurs pour l'inscription manuelle Surveillant (compte existant)
+  const selectedManualUser =
+    manualClientMode === 'existing' && selectedManualUserId
+      ? users.find((u) => u.id === selectedManualUserId) ?? null
+      : null;
+  const selectedManualUserCredits = selectedManualUser
+    ? getAvailableCreditsForUser(selectedManualUser.id)
+    : [];
+  const normalizedManualQuery = normalizeSearch(manualUserSearch.trim());
+  const filteredManualUsers = normalizedManualQuery
+    ? users.filter((u) => {
+        const haystack = normalizeSearch(
+          `${u.first_name} ${u.last_name} ${u.last_name} ${u.first_name} ${u.email} ${
+            u.class_number ?? ''
+          }`
+        );
+        return haystack.includes(normalizedManualQuery);
+      })
+    : users;
+  const effectiveManualCategory: UserCategory = selectedManualUser
+    ? selectedManualUser.category
+    : manualCategory;
+  const effectiveManualPriceChf = USER_CATEGORY_PRICES_CHF[effectiveManualCategory];
+  const pendingManualPayments = payments.filter((p) => p.status === 'pending');
+  const pendingManualTotalChf = Number(
+    pendingManualPayments.reduce((sum, p) => sum + p.amount_chf, 0).toFixed(2)
+  );
 
   const cliConfirmedCount = dayReservations.filter(
     (r) => r.is_cli && r.status === 'confirmed'
@@ -485,7 +521,12 @@ export const StaffDashboardScreen: React.FC = () => {
               ? 'CLI • Sans QR Code'
               : userObj?.class_number
               ? `Classe ${userObj.class_number}`
+              : r.manual_guest_category
+              ? USER_CATEGORY_LABELS_FR[r.manual_guest_category]
               : 'Adulte';
+
+            const resPayment = payments.find((p) => p.reservation_id === r.id);
+            const isPendingPayment = resPayment?.status === 'pending';
 
             return (
               <View key={r.id} style={styles.dinerStitchCard}>
@@ -508,7 +549,7 @@ export const StaffDashboardScreen: React.FC = () => {
 
                   <View style={{ flex: 1 }}>
                     <Text style={styles.dinerCardName}>{displayName}</Text>
-                    <View style={{ flexDirection: 'row', gap: 6, marginTop: 3 }}>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 3, alignItems: 'center' }}>
                       <View
                         style={[
                           styles.classBadge,
@@ -529,6 +570,21 @@ export const StaffDashboardScreen: React.FC = () => {
                       <Text style={styles.dinerPriceLabel}>
                         {formatChf(r.price_chf)}
                       </Text>
+                      {isPendingPayment && (
+                        <View style={styles.pendingPayPill}>
+                          <Text style={styles.pendingPayPillText}>⏳ À payer</Text>
+                        </View>
+                      )}
+                      {!isPendingPayment &&
+                        resPayment &&
+                        (resPayment.payment_method === 'manual_cash' ||
+                          resPayment.payment_method === 'manual_twint' ||
+                          resPayment.payment_method === 'wallet_balance' ||
+                          resPayment.payment_method === 'meal_credit') && (
+                          <Text style={styles.dinerPayMethodTag}>
+                            • {PAYMENT_METHOD_LABELS_FR[resPayment.payment_method]}
+                          </Text>
+                        )}
                     </View>
                   </View>
 
@@ -536,6 +592,29 @@ export const StaffDashboardScreen: React.FC = () => {
                     <Text style={styles.timeGreenBadgeText}>🕒 {r.service}</Text>
                   </View>
                 </View>
+
+                {isPendingPayment && resPayment && (
+                  <View style={styles.settlePendingRow}>
+                    <Pressable
+                      onPress={() => {
+                        const res = markManualPaymentPaid(resPayment.id, 'manual_cash');
+                        setStatusMessage(res.messageFr);
+                      }}
+                      style={styles.settleBtn}
+                    >
+                      <Text style={styles.settleBtnText}>💵 Encaisser Espèces</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => {
+                        const res = markManualPaymentPaid(resPayment.id, 'manual_twint');
+                        setStatusMessage(res.messageFr);
+                      }}
+                      style={styles.settleBtn}
+                    >
+                      <Text style={styles.settleBtnText}>▣ Encaisser Twint</Text>
+                    </Pressable>
+                  </View>
+                )}
 
                 {r.status === 'cancelled' ? (
                   <View style={styles.cancelledStrip}>
@@ -571,7 +650,7 @@ export const StaffDashboardScreen: React.FC = () => {
             );
           })}
 
-          {/* Carte Orange d'inscription manuelle (Style Stitch "Ajout exceptionnel") */}
+          {/* Carte Orange d'inscription manuelle (Surveillant — tous les modes de paiement) */}
           <View style={styles.manualAddStitchCard}>
             <Text style={styles.manualAddTitle}>
               ⊕ Inscrire un client manuellement (Surveillant)
@@ -580,13 +659,174 @@ export const StaffDashboardScreen: React.FC = () => {
               Places disponibles sur les 40 du jour :{' '}
               {Math.max(0, settings.max_capacity - confirmedToday)}
             </Text>
-            <TextInput
-              style={[styles.input, { marginTop: 8 }]}
-              placeholder="Nom et prénom du client..."
-              value={manualGuestName}
-              onChangeText={setManualGuestName}
-            />
-            <View style={[styles.filterPillsRow, { marginTop: 8 }]}>
+
+            {/* 1. Choix : Compte existant vs Client de passage */}
+            <View style={[styles.filterPillsRow, { marginTop: 10 }]}>
+              <Pressable
+                onPress={() => {
+                  setManualClientMode('existing');
+                }}
+                style={[
+                  styles.filterChip,
+                  manualClientMode === 'existing' && styles.filterChipActive,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.filterChipText,
+                    manualClientMode === 'existing' && { color: '#FFF' },
+                  ]}
+                >
+                  👤 Compte existant
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  setManualClientMode('guest');
+                  setSelectedManualUserId(null);
+                  if (manualPaymentMode === 'wallet_or_credit') {
+                    setManualPaymentMode('manual_cash');
+                  }
+                }}
+                style={[
+                  styles.filterChip,
+                  manualClientMode === 'guest' && styles.filterChipActive,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.filterChipText,
+                    manualClientMode === 'guest' && { color: '#FFF' },
+                  ]}
+                >
+                  ✏️ Client de passage
+                </Text>
+              </Pressable>
+            </View>
+
+            {/* 1a. Sélection d'un utilisateur enregistré */}
+            {manualClientMode === 'existing' ? (
+              <View style={{ marginTop: 8, gap: 6 }}>
+                {selectedManualUser ? (
+                  <View style={styles.selectedManualUserBox}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.dinerCardName}>
+                        {selectedManualUser.first_name} {selectedManualUser.last_name}
+                        {selectedManualUser.class_number
+                          ? ` (${selectedManualUser.class_number})`
+                          : ''}
+                      </Text>
+                      <Text style={styles.dinerPriceLabel}>
+                        {USER_CATEGORY_LABELS_FR[selectedManualUser.category]} •{' '}
+                        {formatChf(effectiveManualPriceChf)} • Solde :{' '}
+                        {formatChf(selectedManualUser.wallet_balance_chf ?? 0)}
+                        {selectedManualUserCredits.length > 0
+                          ? ` • 🎟️ ${selectedManualUserCredits.length} crédit(s)`
+                          : ''}
+                      </Text>
+                    </View>
+                    <Pressable
+                      onPress={() => setSelectedManualUserId(null)}
+                      style={styles.changeUserMiniBtn}
+                    >
+                      <Text style={styles.changeUserMiniBtnText}>Changer</Text>
+                    </Pressable>
+                  </View>
+                ) : (
+                  <>
+                    <TextInput
+                      style={styles.input}
+                      placeholder="Rechercher un élève ou adulte (nom, prénom, classe)..."
+                      value={manualUserSearch}
+                      onChangeText={setManualUserSearch}
+                    />
+                    <View style={styles.manualUserPickerList}>
+                      {filteredManualUsers.length === 0 ? (
+                        <Text style={styles.dinerPriceLabel}>
+                          Aucun utilisateur trouvé. Passez en mode « Client de passage ».
+                        </Text>
+                      ) : (
+                        filteredManualUsers.slice(0, 6).map((u) => {
+                          const uPrice = USER_CATEGORY_PRICES_CHF[u.category];
+                          const uCredits = getAvailableCreditsForUser(u.id).length;
+                          const uBal = u.wallet_balance_chf ?? 0;
+                          return (
+                            <Pressable
+                              key={u.id}
+                              onPress={() => {
+                                setSelectedManualUserId(u.id);
+                                setManualUserSearch('');
+                                if (uPrice > 0 && (uCredits > 0 || uBal + 0.0001 >= uPrice)) {
+                                  setManualPaymentMode('wallet_or_credit');
+                                } else {
+                                  setManualPaymentMode('manual_cash');
+                                }
+                              }}
+                              style={styles.manualUserOptionRow}
+                            >
+                              <View style={{ flex: 1 }}>
+                                <Text style={styles.manualUserOptionName}>
+                                  {u.first_name} {u.last_name}
+                                  {u.class_number ? ` — ${u.class_number}` : ''}
+                                </Text>
+                                <Text style={styles.manualUserOptionMeta}>
+                                  {USER_CATEGORY_LABELS_FR[u.category]} ({formatChf(uPrice)}) •
+                                  Solde : {formatChf(uBal)}
+                                  {uCredits > 0 ? ` • 🎟️ ${uCredits} crédit(s)` : ''}
+                                </Text>
+                              </View>
+                              <Text style={styles.manualUserPickArrow}>Choisir →</Text>
+                            </Pressable>
+                          );
+                        })
+                      )}
+                    </View>
+                  </>
+                )}
+              </View>
+            ) : (
+              /* 1b. Client de passage (nom libre + choix des 4 tarifs) */
+              <View style={{ marginTop: 8, gap: 8 }}>
+                <TextInput
+                  style={styles.input}
+                  placeholder="Nom et prénom du client..."
+                  value={manualGuestName}
+                  onChangeText={setManualGuestName}
+                />
+                <View style={styles.filterPillsRow}>
+                  {(
+                    [
+                      { key: 'student', label: 'Élève (8 CHF)' },
+                      { key: 'adult', label: 'Adulte (10 CHF)' },
+                      { key: 'student_partial_subsidy', label: 'Subv. part. (4 CHF)' },
+                      { key: 'student_full_subsidy', label: 'Subv. tot. (0 CHF)' },
+                    ] as Array<{ key: UserCategory; label: string }>
+                  ).map((item) => (
+                    <Pressable
+                      key={item.key}
+                      onPress={() => setManualCategory(item.key)}
+                      style={[
+                        styles.filterChip,
+                        manualCategory === item.key && styles.filterChipActive,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.filterChipText,
+                          manualCategory === item.key && { color: '#FFF' },
+                        ]}
+                      >
+                        {item.label}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            )}
+
+            {/* 2. Horaire de service */}
+            <Text style={styles.manualSectionLabel}>Horaire de service :</Text>
+            <View style={styles.filterPillsRow}>
               {(['12h00', '12h50'] as ServiceSlot[]).map((slot) => (
                 <Pressable
                   key={slot}
@@ -606,41 +846,124 @@ export const StaffDashboardScreen: React.FC = () => {
                   </Text>
                 </Pressable>
               ))}
-              {(['student', 'adult'] as UserCategory[]).map((cat) => (
+            </View>
+
+            {/* 3. Mode de règlement */}
+            <Text style={styles.manualSectionLabel}>Mode de règlement :</Text>
+            {effectiveManualPriceChf === 0 ? (
+              <View style={styles.manualFreeNotice}>
+                <Text style={styles.manualFreeNoticeText}>
+                  ✓ Repas gratuit (0.00 CHF — Subvention totale) : aucun encaissement requis.
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.filterPillsRow}>
                 <Pressable
-                  key={cat}
-                  onPress={() => setManualCategory(cat)}
+                  onPress={() => setManualPaymentMode('manual_cash')}
                   style={[
                     styles.filterChip,
-                    manualCategory === cat && styles.filterChipActive,
+                    manualPaymentMode === 'manual_cash' && styles.filterChipActive,
                   ]}
                 >
                   <Text
                     style={[
                       styles.filterChipText,
-                      manualCategory === cat && { color: '#FFF' },
+                      manualPaymentMode === 'manual_cash' && { color: '#FFF' },
                     ]}
                   >
-                    {USER_CATEGORY_LABELS_FR[cat]}
+                    💵 Espèces
                   </Text>
                 </Pressable>
-              ))}
-            </View>
+
+                <Pressable
+                  onPress={() => setManualPaymentMode('manual_twint')}
+                  style={[
+                    styles.filterChip,
+                    manualPaymentMode === 'manual_twint' && styles.filterChipActive,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.filterChipText,
+                      manualPaymentMode === 'manual_twint' && { color: '#FFF' },
+                    ]}
+                  >
+                    ▣ Twint sur place
+                  </Text>
+                </Pressable>
+
+                {selectedManualUser && (
+                  <Pressable
+                    onPress={() => setManualPaymentMode('wallet_or_credit')}
+                    style={[
+                      styles.filterChip,
+                      manualPaymentMode === 'wallet_or_credit' && styles.filterChipActive,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.filterChipText,
+                        manualPaymentMode === 'wallet_or_credit' && { color: '#FFF' },
+                      ]}
+                    >
+                      {selectedManualUserCredits.length > 0
+                        ? `🎟️ Crédit repas (${selectedManualUserCredits.length})`
+                        : `💳 Solde (${formatChf(selectedManualUser.wallet_balance_chf ?? 0)})`}
+                    </Text>
+                  </Pressable>
+                )}
+
+                <Pressable
+                  onPress={() => setManualPaymentMode('manual_pending')}
+                  style={[
+                    styles.filterChip,
+                    manualPaymentMode === 'manual_pending' && styles.filterChipPendingActive,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.filterChipText,
+                      manualPaymentMode === 'manual_pending' && { color: '#FFF' },
+                    ]}
+                  >
+                    ⏳ À payer plus tard
+                  </Text>
+                </Pressable>
+              </View>
+            )}
+
             <Pressable
               style={styles.orangeManualBtn}
               onPress={() => {
                 const res = registerClientManually(
                   selectedDate,
                   manualService,
-                  manualGuestName,
-                  manualCategory
+                  manualClientMode === 'guest' ? manualGuestName : '',
+                  effectiveManualCategory,
+                  manualPaymentMode,
+                  selectedManualUser ? selectedManualUser.id : null
                 );
                 setStatusMessage(res.messageFr);
-                if (res.ok) setManualGuestName('');
+                if (res.ok) {
+                  setManualGuestName('');
+                  setSelectedManualUserId(null);
+                  setManualUserSearch('');
+                }
               }}
             >
               <Text style={styles.orangeManualBtnText}>
-                ⊕ Ajout manuel ({manualCategory === 'adult' ? '10.00 CHF' : '8.00 CHF'})
+                {effectiveManualPriceChf === 0
+                  ? '⊕ Inscrire gratuitement (0.00 CHF)'
+                  : manualPaymentMode === 'wallet_or_credit' &&
+                    selectedManualUserCredits.length > 0
+                  ? '⊕ Inscrire avec crédit repas (0.00 CHF)'
+                  : manualPaymentMode === 'wallet_or_credit'
+                  ? `⊕ Inscrire & débiter le solde (${formatChf(effectiveManualPriceChf)})`
+                  : manualPaymentMode === 'manual_twint'
+                  ? `⊕ Inscrire — Twint sur place (${formatChf(effectiveManualPriceChf)})`
+                  : manualPaymentMode === 'manual_pending'
+                  ? `⊕ Inscrire — À payer plus tard (${formatChf(effectiveManualPriceChf)})`
+                  : `⊕ Inscrire — Espèces (${formatChf(effectiveManualPriceChf)})`}
               </Text>
             </Pressable>
           </View>
@@ -1135,22 +1458,74 @@ export const StaffDashboardScreen: React.FC = () => {
 
           <View style={styles.stitchCard}>
             <Text style={styles.bookingCardTitle}>
-              💳 Paiements Twint, Recharges & Solde ({payments.length})
+              💳 Paiements Twint, Sur place & Solde ({payments.length})
             </Text>
+            {pendingManualPayments.length > 0 && (
+              <View style={styles.pendingSummaryBanner}>
+                <Text style={styles.pendingSummaryText}>
+                  ⏳ {pendingManualPayments.length} paiement(s) sur place en attente • Total à
+                  encaisser : {formatChf(pendingManualTotalChf)}
+                </Text>
+              </View>
+            )}
             {payments.map((p) => {
               const payer = users.find((u) => u.id === p.user_id);
+              const linkedRes = reservations.find((r) => r.id === p.reservation_id);
+              const payerName = payer
+                ? `${payer.first_name} ${payer.last_name}`
+                : linkedRes?.manual_guest_name || 'Client sur place';
+              const isPending = p.status === 'pending';
+
               return (
-                <View key={p.id} style={styles.shoppingItemRow}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.dinerCardName}>
-                      {payer ? `${payer.first_name} ${payer.last_name}` : 'Client'}
-                    </Text>
-                    <Text style={styles.dinerPriceLabel}>
-                      {PAYMENT_METHOD_LABELS_FR[p.payment_method]} • Réf :{' '}
-                      {p.payrexx_transaction_id ?? 'Exonéré'}
+                <View key={p.id} style={styles.comptablePaymentRow}>
+                  <View style={styles.comptablePaymentTopRow}>
+                    <View style={{ flex: 1 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <Text style={styles.dinerCardName}>{payerName}</Text>
+                        {isPending && (
+                          <View style={styles.pendingPayPill}>
+                            <Text style={styles.pendingPayPillText}>⏳ À payer</Text>
+                          </View>
+                        )}
+                      </View>
+                      <Text style={styles.dinerPriceLabel}>
+                        {PAYMENT_METHOD_LABELS_FR[p.payment_method]}
+                        {linkedRes ? ` • ${formatDateDmy(linkedRes.meal_date)}` : ''} • Réf :{' '}
+                        {p.payrexx_transaction_id ?? 'Exonéré'}
+                      </Text>
+                    </View>
+                    <Text
+                      style={[
+                        styles.scaledQtyHighlight,
+                        isPending && { color: stitchTheme.colors.accentDark },
+                      ]}
+                    >
+                      {formatChf(p.amount_chf)}
                     </Text>
                   </View>
-                  <Text style={styles.scaledQtyHighlight}>{formatChf(p.amount_chf)}</Text>
+
+                  {isPending && (
+                    <View style={styles.settlePendingRow}>
+                      <Pressable
+                        onPress={() => {
+                          const res = markManualPaymentPaid(p.id, 'manual_cash');
+                          setStatusMessage(res.messageFr);
+                        }}
+                        style={styles.settleBtn}
+                      >
+                        <Text style={styles.settleBtnText}>💵 Encaisser Espèces</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => {
+                          const res = markManualPaymentPaid(p.id, 'manual_twint');
+                          setStatusMessage(res.messageFr);
+                        }}
+                        style={styles.settleBtn}
+                      >
+                        <Text style={styles.settleBtnText}>▣ Encaisser Twint</Text>
+                      </Pressable>
+                    </View>
+                  )}
                 </View>
               );
             })}
@@ -2221,5 +2596,143 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 13,
     fontWeight: '800',
+  },
+  pendingPayPill: {
+    backgroundColor: stitchTheme.colors.accentLight,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: stitchTheme.radius.pill,
+  },
+  pendingPayPillText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: stitchTheme.colors.accentDark,
+  },
+  dinerPayMethodTag: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: stitchTheme.colors.primaryDark,
+  },
+  settlePendingRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 8,
+  },
+  settleBtn: {
+    flex: 1,
+    backgroundColor: stitchTheme.colors.primarySoft,
+    borderWidth: 1,
+    borderColor: stitchTheme.colors.primary,
+    paddingVertical: 7,
+    paddingHorizontal: 10,
+    borderRadius: stitchTheme.radius.md,
+    alignItems: 'center',
+  },
+  settleBtnText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: stitchTheme.colors.primaryDark,
+  },
+  manualSectionLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: stitchTheme.colors.accentDark,
+    marginTop: 10,
+    marginBottom: 4,
+  },
+  selectedManualUserBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+    borderColor: stitchTheme.colors.primary,
+    borderRadius: stitchTheme.radius.md,
+    padding: 10,
+  },
+  changeUserMiniBtn: {
+    backgroundColor: stitchTheme.colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: stitchTheme.colors.border,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: stitchTheme.radius.sm,
+  },
+  changeUserMiniBtnText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: stitchTheme.colors.textSecondary,
+  },
+  manualUserPickerList: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: stitchTheme.radius.md,
+    borderWidth: 1,
+    borderColor: stitchTheme.colors.border,
+    padding: 6,
+    gap: 4,
+  },
+  manualUserOptionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 7,
+    paddingHorizontal: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: stitchTheme.colors.surfaceMuted,
+  },
+  manualUserOptionName: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: stitchTheme.colors.textPrimary,
+  },
+  manualUserOptionMeta: {
+    fontSize: 11,
+    color: stitchTheme.colors.textSecondary,
+    marginTop: 1,
+  },
+  manualUserPickArrow: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: stitchTheme.colors.primary,
+    marginLeft: 8,
+  },
+  manualFreeNotice: {
+    backgroundColor: stitchTheme.colors.successLight,
+    borderRadius: stitchTheme.radius.md,
+    padding: 10,
+  },
+  manualFreeNoticeText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: stitchTheme.colors.primaryDark,
+  },
+  filterChipPendingActive: {
+    backgroundColor: stitchTheme.colors.accentDark,
+    borderColor: stitchTheme.colors.accentDark,
+  },
+  pendingSummaryBanner: {
+    backgroundColor: stitchTheme.colors.accentSoft,
+    borderWidth: 1,
+    borderColor: '#FDBA74',
+    borderRadius: stitchTheme.radius.md,
+    padding: 10,
+    marginTop: 8,
+    marginBottom: 4,
+  },
+  pendingSummaryText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: stitchTheme.colors.accentDark,
+  },
+  comptablePaymentRow: {
+    paddingVertical: 10,
+    borderTopWidth: 1,
+    borderTopColor: stitchTheme.colors.surfaceMuted,
+  },
+  comptablePaymentTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
   },
 });

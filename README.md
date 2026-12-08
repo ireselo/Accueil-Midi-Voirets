@@ -41,10 +41,10 @@ Application Web **PWA** et mobile (Android, iOS & navigateur) en **React Native 
   - Facturation périodique par le comptable (période en `JJ-MM-AAAA`) en fonction des jours de présence confirmés, excluant automatiquement les jours annulés.
   - Annulation ponctuelle possible par l'administrateur ou le comptable.
 - **Rôles des adultes membres de la cafétéria (cumulables)** :
-  - **Surveillant** : liste des inscrits, **scanner QR avec la caméra du navigateur** (+ saisie manuelle), présence manuelle CLI, inscription manuelle.
+  - **Surveillant** : liste des inscrits, **scanner QR avec la caméra du navigateur** (+ saisie manuelle), présence manuelle CLI, **inscription manuelle complète** (compte existant avec recherche ou client de passage, 4 tarifs dont subventions, règlement en **Espèces**, **Twint sur place**, **Solde / Crédit repas** ou **À payer plus tard** avec encaissement différé).
   - **Cuisinier** : saisie/modification du menu unique du jour pour n'importe quelle date et gestion complète (ajout, édition, suppression) de la liste de courses ajustée au nombre d'inscrits.
   - **Civiliste** : consultation, édition et suivi de la liste de courses.
-  - **Comptable** : suivi des paiements Twint, facturation CLI (hors jours annulés) et annulation ponctuelle CLI.
+  - **Comptable** : suivi des paiements (Twint, recharges, solde, espèces/Twint sur place et encaissement des paiements en attente), facturation CLI (hors jours annulés) et annulation ponctuelle CLI.
   - **Administrateur** : annulation de service / vacances avec e-mail et crédits repas, **recherche par nom/prénom**, gestion des subventions élèves, attribution des rôles staff et gestion CLI.
 
 ## Déploiement Web (PWA) & Commandes
@@ -71,6 +71,7 @@ Application Web **PWA** et mobile (Android, iOS & navigateur) en **React Native 
 - `supabase/migrations/20261208000001_service_closures.sql` : Table `service_closures` et politiques RLS pour les jours annulés / vacances.
 - `supabase/migrations/20261208000002_meal_credits_and_cli_invoice_fix.sql` : Table `meal_credits` et exclusion des jours annulés dans les fonctions SQL CLI.
 - `supabase/migrations/20261208000003_wallet_balance_and_cart.sql` : Solde utilisateur (`wallet_balance_chf`), table `wallet_transactions` (recharges par multiples du tarif & débits) et nouveaux moyens de paiement.
+- `supabase/migrations/20261208000004_surveillant_manual_payments.sql` : Moyens de paiement sur place (`manual_cash`, `manual_twint`, `manual_pending`) et politiques RLS pour les surveillants/comptables.
 - `supabase/functions/create-payrexx-gateway/index.ts` : Edge Function d'initialisation du paiement Twint via Payrexx.
 - `supabase/functions/payrexx-webhook/index.ts` : Edge Function de confirmation Payrexx, génération du code QR et envoi d'e-mail.
 - `supabase/functions/notify-service-cancellation/index.ts` : Edge Function d'envoi d'e-mail en cas d'annulation de service (pique-nique autorisé ou fermeture totale + crédit repas).

@@ -7,6 +7,7 @@ import {
   CliMember,
   ClosureReason,
   ClosureType,
+  ManualPaymentMode,
   MealCredit,
   MenuCompositionType,
   MenuDay,
@@ -112,7 +113,13 @@ interface CafeteriaContextValue {
     mealDate: string,
     service: ServiceSlot,
     guestName: string,
-    category: UserCategory
+    category: UserCategory,
+    paymentMode?: ManualPaymentMode,
+    existingUserId?: string | null
+  ) => { ok: boolean; messageFr: string };
+  markManualPaymentPaid: (
+    paymentId: string,
+    settlementMethod: 'manual_cash' | 'manual_twint'
   ) => { ok: boolean; messageFr: string };
   // Cuisinier & Civiliste
   saveDailyMenu: (
@@ -1376,11 +1383,26 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     mealDate: string,
     service: ServiceSlot,
     guestName: string,
-    category: UserCategory
+    category: UserCategory,
+    paymentMode: ManualPaymentMode = 'manual_cash',
+    existingUserId: string | null = null
   ) => {
-    const trimmedName = guestName.trim();
-    if (!trimmedName) {
-      return { ok: false, messageFr: 'Veuillez indiquer le nom et prénom du client.' };
+    const targetUser = existingUserId
+      ? users.find((u) => u.id === existingUserId) ?? null
+      : null;
+
+    if (existingUserId && !targetUser) {
+      return { ok: false, messageFr: 'Utilisateur sélectionné introuvable.' };
+    }
+
+    const displayName = targetUser
+      ? `${targetUser.first_name} ${targetUser.last_name}`
+      : guestName.trim();
+    if (!displayName) {
+      return {
+        ok: false,
+        messageFr: 'Veuillez sélectionner un utilisateur ou indiquer le nom et prénom du client.',
+      };
     }
 
     const closure = getClosureForDate(mealDate);
@@ -1393,6 +1415,23 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       };
     }
 
+    if (targetUser) {
+      const alreadyBooked = reservations.find(
+        (r) =>
+          r.meal_date === mealDate &&
+          r.user_id === targetUser.id &&
+          r.status === 'confirmed'
+      );
+      if (alreadyBooked) {
+        return {
+          ok: false,
+          messageFr: `${displayName} est déjà inscrit(e) le ${formatDateDmy(
+            mealDate
+          )} (service de ${alreadyBooked.service}).`,
+        };
+      }
+    }
+
     if (getRemainingDailyPlaces(mealDate) <= 0) {
       return {
         ok: false,
@@ -1400,20 +1439,94 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       };
     }
 
-    const priceChf = USER_CATEGORY_PRICES_CHF[category];
-    const qrToken = `AMV-QR-MANUEL-${Date.now().toString().slice(-5)}`;
+    const effectiveCategory: UserCategory = targetUser ? targetUser.category : category;
+    const basePriceChf = USER_CATEGORY_PRICES_CHF[effectiveCategory];
     const nowIso = new Date().toISOString();
+    const ts = Date.now();
+    const resId = `res-man-${ts}`;
+    const qrToken = `AMV-QR-MANUEL-${ts.toString().slice(-5)}`;
+
+    // Déterminer le règlement (gratuit subvention totale / crédit repas / solde / espèces / Twint sur place / à payer)
+    let finalPriceChf = basePriceChf;
+    let paymentMethod: PaymentRecord['payment_method'] = 'manual_cash';
+    let paymentStatus: PaymentRecord['status'] = 'paid';
+    let txRef: string | null = `ESPECES-${ts.toString().slice(-6)}`;
+    let usedCredit: MealCredit | undefined;
+    let walletDebitTx: WalletTransaction | null = null;
+    let nextUserBalance: number | null = null;
+
+    if (basePriceChf === 0) {
+      finalPriceChf = 0;
+      paymentMethod = 'free_subsidy';
+      paymentStatus = 'exempt';
+      txRef = null;
+    } else if (paymentMode === 'wallet_or_credit') {
+      if (!targetUser) {
+        return {
+          ok: false,
+          messageFr:
+            'Pour débiter un solde ou un crédit repas, sélectionnez d’abord un utilisateur enregistré.',
+        };
+      }
+      const userCredits = getAvailableCreditsForUser(targetUser.id);
+      if (userCredits.length > 0) {
+        usedCredit = userCredits[0];
+        finalPriceChf = 0;
+        paymentMethod = 'meal_credit';
+        paymentStatus = 'exempt';
+        txRef = `CREDIT-${usedCredit.source_meal_date.replace(/-/g, '')}`;
+      } else {
+        const balance = Number((targetUser.wallet_balance_chf ?? 0).toFixed(2));
+        if (balance + 0.0001 < basePriceChf) {
+          return {
+            ok: false,
+            messageFr: `Solde insuffisant pour ${displayName} (${balance.toFixed(
+              2
+            )} CHF disponibles, ${basePriceChf.toFixed(
+              2
+            )} CHF requis) et aucun crédit repas. Choisissez Espèces, Twint sur place ou À payer plus tard.`,
+          };
+        }
+        nextUserBalance = Number((balance - basePriceChf).toFixed(2));
+        const walletTxId = generateUuid();
+        walletDebitTx = {
+          id: walletTxId,
+          user_id: targetUser.id,
+          tx_type: 'meal_debit',
+          amount_chf: -basePriceChf,
+          meals_count: 1,
+          description_fr: `Inscription sur place le ${formatDateDmy(mealDate)} (${service})`,
+          payrexx_transaction_id: null,
+          created_at: nowIso,
+        };
+        paymentMethod = 'wallet_balance';
+        paymentStatus = 'paid';
+        txRef = `SOLDE-${walletTxId.slice(0, 8).toUpperCase()}`;
+      }
+    } else if (paymentMode === 'manual_twint') {
+      paymentMethod = 'manual_twint';
+      paymentStatus = 'paid';
+      txRef = `TWINT-SURPLACE-${ts.toString().slice(-6)}`;
+    } else if (paymentMode === 'manual_pending') {
+      paymentMethod = 'manual_pending';
+      paymentStatus = 'pending';
+      txRef = `A-PAYER-${ts.toString().slice(-6)}`;
+    } else {
+      paymentMethod = 'manual_cash';
+      paymentStatus = 'paid';
+      txRef = `ESPECES-${ts.toString().slice(-6)}`;
+    }
 
     const manualRes: Reservation = {
-      id: `res-man-${Date.now()}`,
+      id: resId,
       meal_date: mealDate,
       service,
-      user_id: null,
+      user_id: targetUser ? targetUser.id : null,
       cli_member_id: null,
-      manual_guest_name: trimmedName,
-      manual_guest_category: category,
+      manual_guest_name: targetUser ? null : displayName,
+      manual_guest_category: targetUser ? null : effectiveCategory,
       is_cli: false,
-      price_chf: priceChf,
+      price_chf: finalPriceChf,
       status: 'confirmed',
       qr_code_token: qrToken,
       attended: true,
@@ -1422,12 +1535,143 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       created_at: nowIso,
     };
 
+    const manualPayment: PaymentRecord = {
+      id: `pay-man-${ts}`,
+      reservation_id: resId,
+      user_id: targetUser ? targetUser.id : null,
+      amount_chf: finalPriceChf,
+      currency: 'CHF',
+      payment_method: paymentMethod,
+      status: paymentStatus,
+      payrexx_gateway_id: null,
+      payrexx_reference_id: `AMV-${resId}`,
+      payrexx_transaction_id: txRef,
+      payrexx_payment_link: null,
+      confirmation_email_sent_at: null,
+      paid_at: paymentStatus === 'pending' ? null : nowIso,
+      created_at: nowIso,
+    };
+
     setReservations((prev) => [manualRes, ...prev]);
+    setPayments((prev) => [manualPayment, ...prev]);
+
+    if (usedCredit) {
+      const creditId = usedCredit.id;
+      setMealCredits((prev) =>
+        prev.map((mc) =>
+          mc.id === creditId
+            ? {
+                ...mc,
+                status: 'used',
+                used_reservation_id: resId,
+                used_meal_date: mealDate,
+                used_at: nowIso,
+              }
+            : mc
+        )
+      );
+      void (async () => {
+        try {
+          await supabase
+            .from('meal_credits')
+            .update({ status: 'used', used_meal_date: mealDate, used_at: nowIso })
+            .eq('id', creditId);
+        } catch {
+          // Fallback local
+        }
+      })();
+    }
+
+    if (targetUser && walletDebitTx && nextUserBalance !== null) {
+      const updatedBal = nextUserBalance;
+      const debitRecord = walletDebitTx;
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === targetUser.id ? { ...u, wallet_balance_chf: updatedBal } : u
+        )
+      );
+      if (currentUser?.id === targetUser.id) {
+        setCurrentUser((prev) =>
+          prev ? { ...prev, wallet_balance_chf: updatedBal } : null
+        );
+      }
+      setWalletTransactions((prev) => [debitRecord, ...prev]);
+
+      void (async () => {
+        try {
+          await supabase
+            .from('profiles')
+            .update({ wallet_balance_chf: updatedBal })
+            .eq('id', targetUser.id);
+          await supabase.from('wallet_transactions').insert({
+            id: debitRecord.id,
+            user_id: debitRecord.user_id,
+            tx_type: debitRecord.tx_type,
+            amount_chf: debitRecord.amount_chf,
+            meals_count: debitRecord.meals_count,
+            description_fr: debitRecord.description_fr,
+            payrexx_transaction_id: null,
+          });
+        } catch {
+          // Fallback local
+        }
+      })();
+    }
+
+    const modeSummary =
+      paymentMethod === 'free_subsidy'
+        ? '0.00 CHF — Subvention totale'
+        : paymentMethod === 'meal_credit'
+        ? '0.00 CHF — Crédit repas utilisé'
+        : paymentMethod === 'wallet_balance' && nextUserBalance !== null
+        ? `${finalPriceChf.toFixed(2)} CHF débité du solde (reste ${nextUserBalance.toFixed(
+            2
+          )} CHF)`
+        : paymentMethod === 'manual_twint'
+        ? `${finalPriceChf.toFixed(2)} CHF encaissé via Twint sur place`
+        : paymentMethod === 'manual_pending'
+        ? `${finalPriceChf.toFixed(2)} CHF — À payer plus tard (suivi comptable activé)`
+        : `${finalPriceChf.toFixed(2)} CHF encaissé en espèces`;
+
     return {
       ok: true,
-      messageFr: `${trimmedName} a été inscrit(e) manuellement au service de ${service} (${priceChf.toFixed(
+      messageFr: `${displayName} inscrit(e) au service de ${service} (${modeSummary}).`,
+    };
+  };
+
+  const markManualPaymentPaid = (
+    paymentId: string,
+    settlementMethod: 'manual_cash' | 'manual_twint'
+  ) => {
+    const target = payments.find((p) => p.id === paymentId);
+    if (!target) {
+      return { ok: false, messageFr: 'Paiement introuvable.' };
+    }
+    const nowIso = new Date().toISOString();
+    const refPrefix = settlementMethod === 'manual_twint' ? 'TWINT-SURPLACE' : 'ESPECES';
+    const newRef = `${refPrefix}-${Date.now().toString().slice(-6)}`;
+
+    setPayments((prev) =>
+      prev.map((p) =>
+        p.id === paymentId
+          ? {
+              ...p,
+              status: 'paid',
+              payment_method: settlementMethod,
+              payrexx_transaction_id: newRef,
+              paid_at: nowIso,
+            }
+          : p
+      )
+    );
+
+    const methodText =
+      settlementMethod === 'manual_twint' ? 'Twint sur place' : 'espèces';
+    return {
+      ok: true,
+      messageFr: `Paiement de ${target.amount_chf.toFixed(
         2
-      )} CHF).`,
+      )} CHF encaissé (${methodText} — Réf. ${newRef}).`,
     };
   };
 
@@ -2080,6 +2324,7 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       confirmAttendanceByQr,
       toggleCliAttendanceManual,
       registerClientManually,
+      markManualPaymentPaid,
       saveDailyMenu,
       addRecipeIngredient,
       updateRecipeIngredient,

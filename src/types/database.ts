@@ -119,6 +119,12 @@ export interface Reservation {
   created_at: string;
 }
 
+export type ManualPaymentMode =
+  | 'manual_cash'
+  | 'manual_twint'
+  | 'wallet_or_credit'
+  | 'manual_pending';
+
 export interface PaymentRecord {
   id: string;
   reservation_id: string;
@@ -129,6 +135,9 @@ export interface PaymentRecord {
     | 'twint_payrexx'
     | 'free_subsidy'
     | 'manual_on_site'
+    | 'manual_cash'
+    | 'manual_twint'
+    | 'manual_pending'
     | 'cli_invoice'
     | 'meal_credit'
     | 'wallet_balance'
