@@ -5,6 +5,8 @@ import { useCafeteria } from '../context/CafeteriaContext';
 import { stitchTheme } from '../theme/stitchTheme';
 import { ServiceSlot } from '../types/database';
 import {
+  CLOSURE_REASON_LABELS_FR,
+  CLOSURE_TYPE_LABELS_FR,
   USER_CATEGORY_LABELS_FR,
   USER_CATEGORY_PRICES_CHF,
   formatChf,
@@ -30,8 +32,10 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
     availableDates,
     menus,
     reservations,
+    closures,
     getDailyConfirmedCount,
     getRemainingDailyPlaces,
+    getClosureForDate,
     bookAndPayWithTwint,
   } = useCafeteria();
 
@@ -67,11 +71,13 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
   }, [isStudentLimited, studentMinDate, studentMaxDate, selectedDate, initialOpenDate, setSelectedDate]);
 
   const menuDates = useMemo(() => new Set(menus.map((m) => m.meal_date)), [menus]);
+  const closedDates = useMemo(() => new Set(closures.map((c) => c.meal_date)), [closures]);
 
   const currentMenu = menus.find((m) => m.meal_date === selectedDate);
+  const currentClosure = getClosureForDate(selectedDate);
   const confirmedTotal = getDailyConfirmedCount(selectedDate);
   const remainingPlaces = getRemainingDailyPlaces(selectedDate);
-  const isRegistrationOpen = isRegistrationOpenNow(selectedDate);
+  const isRegistrationOpen = !currentClosure && isRegistrationOpenNow(selectedDate);
   const cliCountToday = reservations.filter(
     (r) => r.meal_date === selectedDate && r.is_cli && r.status === 'confirmed'
   ).length;
@@ -135,6 +141,7 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
           setBookingFeedback(null);
         }}
         menuDates={menuDates}
+        closedDates={closedDates}
         minDate={studentMinDate}
         maxDate={studentMaxDate}
         limitHintFr={
@@ -147,13 +154,14 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
       <View style={styles.dayPillsRow}>
         {availableDates.map((d) => {
           const isSelected = d.date === selectedDate;
+          const dayClosure = getClosureForDate(d.date);
           const isUserBooked = reservations.some(
             (r) =>
               r.meal_date === d.date &&
               r.user_id === currentUser?.id &&
               r.status === 'confirmed'
           );
-          const isDayOpen = isRegistrationOpenNow(d.date);
+          const isDayOpen = !dayClosure && isRegistrationOpenNow(d.date);
           const isOutOfStudentRange =
             isStudentLimited &&
             ((studentMinDate && d.date < studentMinDate) ||
@@ -169,6 +177,7 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
               }}
               style={[
                 styles.dayVerticalPill,
+                dayClosure && !isSelected && styles.dayVerticalPillClosed,
                 isSelected && styles.dayVerticalPillActive,
                 isOutOfStudentRange && { opacity: 0.45 },
               ]}
@@ -176,6 +185,7 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
               <Text
                 style={[
                   styles.dayPillShort,
+                  dayClosure && !isSelected && { color: stitchTheme.colors.danger },
                   isSelected && styles.dayPillTextActive,
                 ]}
               >
@@ -184,6 +194,7 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
               <Text
                 style={[
                   styles.dayPillNumber,
+                  dayClosure && !isSelected && { color: stitchTheme.colors.danger },
                   isSelected && styles.dayPillTextActive,
                 ]}
               >
@@ -194,6 +205,8 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
                   styles.dayPillStatus,
                   isSelected
                     ? styles.dayPillTextActive
+                    : dayClosure
+                    ? { color: stitchTheme.colors.danger, fontWeight: '700' }
                     : isUserBooked
                     ? { color: stitchTheme.colors.primary, fontWeight: '700' }
                     : !isDayOpen
@@ -201,12 +214,56 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
                     : null,
                 ]}
               >
-                {isUserBooked ? '✓ Inscrit' : isDayOpen ? 'Ouvert' : 'Clôturé'}
+                {dayClosure
+                  ? 'Annulé'
+                  : isUserBooked
+                  ? '✓ Inscrit'
+                  : isDayOpen
+                  ? 'Ouvert'
+                  : 'Clôturé'}
               </Text>
             </Pressable>
           );
         })}
       </View>
+
+      {/* Bandeau d'alerte si le service de ce jour a été annulé par l'administrateur */}
+      {currentClosure && (
+        <View
+          style={[
+            styles.closureAlertCard,
+            currentClosure.closure_type === 'picnic_allowed'
+              ? styles.closureAlertPicnic
+              : styles.closureAlertFull,
+          ]}
+        >
+          <Text
+            style={[
+              styles.closureAlertTitle,
+              {
+                color:
+                  currentClosure.closure_type === 'picnic_allowed'
+                    ? stitchTheme.colors.accentDark
+                    : stitchTheme.colors.danger,
+              },
+            ]}
+          >
+            {currentClosure.closure_type === 'picnic_allowed' ? '🧺 ' : '🔒 '}
+            {CLOSURE_TYPE_LABELS_FR[currentClosure.closure_type].bannerTitle}
+          </Text>
+          <Text style={styles.closureAlertMeta}>
+            Motif : {CLOSURE_REASON_LABELS_FR[currentClosure.reason]}
+          </Text>
+          <Text style={styles.closureAlertBody}>
+            {CLOSURE_TYPE_LABELS_FR[currentClosure.closure_type].emailBodyFr}
+          </Text>
+          {currentClosure.custom_message_fr && (
+            <Text style={styles.closureAlertNote}>
+              ↳ {currentClosure.custom_message_fr}
+            </Text>
+          )}
+        </View>
+      )}
 
       {/* 3. Carte Menu Unique du Jour avec Timeline (Style Stitch) */}
       <View style={styles.menuShowcaseCard}>
@@ -456,7 +513,11 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
               <Text style={styles.validateBtnIcon}>▣</Text>
               <Text style={styles.validateBtnText}>
-                {!isRegistrationOpen
+                {currentClosure
+                  ? currentClosure.closure_type === 'picnic_allowed'
+                    ? 'Service annulé (pique-nique)'
+                    : 'Cafétéria fermée'
+                  : !isRegistrationOpen
                   ? 'Inscriptions clôturées'
                   : remainingPlaces <= 0
                   ? 'Complet (40 / 40)'
@@ -513,6 +574,7 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
 
         {availableDates.map((d) => {
           const m = menus.find((item) => item.meal_date === d.date);
+          const dayClosure = getClosureForDate(d.date);
           const isBooked = reservations.some(
             (r) =>
               r.meal_date === d.date &&
@@ -529,28 +591,56 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
               }}
               style={styles.nextDayRow}
             >
-              <View style={styles.nextDayNumBox}>
-                <Text style={styles.nextDayNumText}>{d.dayNum}</Text>
+              <View
+                style={[
+                  styles.nextDayNumBox,
+                  dayClosure && { backgroundColor: stitchTheme.colors.dangerLight },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.nextDayNumText,
+                    dayClosure && { color: stitchTheme.colors.danger },
+                  ]}
+                >
+                  {d.dayNum}
+                </Text>
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.nextDayLabel}>{d.labelFr}</Text>
-                <Text style={styles.nextDayDish} numberOfLines={1}>
-                  {m?.main_course_fr ?? 'Menu à venir'}
+                <Text
+                  style={[
+                    styles.nextDayDish,
+                    dayClosure && { color: stitchTheme.colors.danger, fontWeight: '600' },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {dayClosure
+                    ? CLOSURE_TYPE_LABELS_FR[dayClosure.closure_type].shortTitle
+                    : m?.main_course_fr ?? 'Menu à venir'}
                 </Text>
               </View>
               <View
                 style={[
                   styles.nextDayStatusPill,
-                  isBooked && { backgroundColor: '#DBEAFE' },
+                  dayClosure
+                    ? { backgroundColor: stitchTheme.colors.dangerLight }
+                    : isBooked
+                    ? { backgroundColor: '#DBEAFE' }
+                    : null,
                 ]}
               >
                 <Text
                   style={[
                     styles.nextDayStatusText,
-                    isBooked && { color: '#1D4ED8' },
+                    dayClosure
+                      ? { color: stitchTheme.colors.danger }
+                      : isBooked
+                      ? { color: '#1D4ED8' }
+                      : null,
                   ]}
                 >
-                  {isBooked ? '✓ Inscrit' : 'Voir'}
+                  {dayClosure ? 'Annulé' : isBooked ? '✓ Inscrit' : 'Voir'}
                 </Text>
               </View>
             </Pressable>
@@ -634,6 +724,45 @@ const styles = StyleSheet.create({
   dayVerticalPillActive: {
     backgroundColor: stitchTheme.colors.primary,
     borderColor: stitchTheme.colors.primary,
+  },
+  dayVerticalPillClosed: {
+    backgroundColor: stitchTheme.colors.dangerLight,
+    borderColor: '#FECACA',
+  },
+  closureAlertCard: {
+    borderRadius: stitchTheme.radius.lg,
+    padding: 14,
+    borderWidth: 1.5,
+    gap: 4,
+  },
+  closureAlertPicnic: {
+    backgroundColor: stitchTheme.colors.accentSoft,
+    borderColor: '#FDBA74',
+  },
+  closureAlertFull: {
+    backgroundColor: stitchTheme.colors.dangerLight,
+    borderColor: '#FCA5A5',
+  },
+  closureAlertTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  closureAlertMeta: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: stitchTheme.colors.textSecondary,
+  },
+  closureAlertBody: {
+    fontSize: 12,
+    color: stitchTheme.colors.textPrimary,
+    lineHeight: 17,
+    marginTop: 2,
+  },
+  closureAlertNote: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: stitchTheme.colors.textSecondary,
+    marginTop: 4,
   },
   dayPillShort: {
     fontSize: 11,

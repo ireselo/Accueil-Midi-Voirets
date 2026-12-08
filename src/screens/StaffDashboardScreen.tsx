@@ -12,17 +12,26 @@ import { WeekDatePicker } from '../components/WeekDatePicker';
 import { useCafeteria } from '../context/CafeteriaContext';
 import { stitchTheme } from '../theme/stitchTheme';
 import {
+  ClosureReason,
+  ClosureType,
   MenuCompositionType,
   ServiceSlot,
   StaffRole,
   UserCategory,
 } from '../types/database';
 import {
+  CLOSURE_REASON_LABELS_FR,
+  CLOSURE_TYPE_LABELS_FR,
   STAFF_ROLE_LABELS_FR,
   USER_CATEGORY_LABELS_FR,
   formatChf,
 } from '../utils/cafeteriaRules';
-import { getDayMeta } from '../utils/dateUtils';
+import {
+  addDaysIso,
+  formatDateDmy,
+  getDayMeta,
+  isOpenCafeteriaDayIso,
+} from '../utils/dateUtils';
 
 const ALL_STAFF_ROLES: StaffRole[] = [
   'surveillant',
@@ -45,7 +54,9 @@ export const StaffDashboardScreen: React.FC = () => {
     payments,
     cliInvoices,
     cliMembers,
+    closures,
     getDailyConfirmedCount,
+    getClosureForDate,
     confirmAttendanceByQr,
     toggleCliAttendanceManual,
     registerClientManually,
@@ -60,6 +71,8 @@ export const StaffDashboardScreen: React.FC = () => {
     generateCliInvoiceForPeriod,
     updateStudentSubsidy,
     toggleAdultStaffRole,
+    cancelServiceForDates,
+    reopenServiceForDate,
   } = useCafeteria();
 
   const userRoles = currentUser?.staff_roles ?? [];
@@ -120,8 +133,60 @@ export const StaffDashboardScreen: React.FC = () => {
   // Recherche d'utilisateurs dans l'onglet Administrateur
   const [adminUserSearch, setAdminUserSearch] = useState('');
 
+  // États Annulation de service / Vacances (Administrateur)
+  const [closureScope, setClosureScope] = useState<'single' | 'range'>('single');
+  const [closureRangeStart, setClosureRangeStart] = useState(selectedDate);
+  const [closureRangeEnd, setClosureRangeEnd] = useState(addDaysIso(selectedDate, 4));
+  const [closureReason, setClosureReason] = useState<ClosureReason>('no_staff');
+  const [closureType, setClosureType] = useState<ClosureType>('picnic_allowed');
+  const [closureNoteInput, setClosureNoteInput] = useState('');
+  const [isCancellingService, setIsCancellingService] = useState(false);
+
+  useEffect(() => {
+    setClosureRangeStart(selectedDate);
+    setClosureRangeEnd(addDaysIso(selectedDate, 4));
+  }, [selectedDate]);
+
   const menuDates = useMemo(() => new Set(menus.map((m) => m.meal_date)), [menus]);
+  const closedDates = useMemo(() => new Set(closures.map((c) => c.meal_date)), [closures]);
   const dayMeta = useMemo(() => getDayMeta(selectedDate), [selectedDate]);
+
+  const targetClosureDates = useMemo(() => {
+    if (closureScope === 'single') {
+      return isOpenCafeteriaDayIso(selectedDate) ? [selectedDate] : [];
+    }
+    const isoRe = /^\d{4}-\d{2}-\d{2}$/;
+    if (!isoRe.test(closureRangeStart) || !isoRe.test(closureRangeEnd)) return [];
+    if (closureRangeEnd < closureRangeStart) return [];
+    const list: string[] = [];
+    let cursor = closureRangeStart;
+    for (let i = 0; i <= 90 && cursor <= closureRangeEnd; i++) {
+      if (isOpenCafeteriaDayIso(cursor)) list.push(cursor);
+      cursor = addDaysIso(cursor, 1);
+    }
+    return list;
+  }, [closureScope, selectedDate, closureRangeStart, closureRangeEnd]);
+
+  const affectedRecipientsForClosure = useMemo(() => {
+    const targetSet = new Set(targetClosureDates);
+    const map = new Map<string, string>();
+    for (const r of reservations) {
+      if (
+        targetSet.has(r.meal_date) &&
+        !r.is_cli &&
+        r.status === 'confirmed' &&
+        r.user_id
+      ) {
+        const u = users.find((usr) => usr.id === r.user_id);
+        if (u?.email) {
+          map.set(u.email.toLowerCase(), `${u.first_name} ${u.last_name} (${u.email})`);
+        }
+      }
+    }
+    return Array.from(map.values());
+  }, [targetClosureDates, reservations, users]);
+
+  const selectedDayClosure = getClosureForDate(selectedDate);
 
   if (!currentUser || currentUser.category !== 'adult' || userRoles.length === 0) {
     return (
@@ -229,6 +294,7 @@ export const StaffDashboardScreen: React.FC = () => {
             setStatusMessage(null);
           }}
           menuDates={menuDates}
+          closedDates={closedDates}
         />
 
         {/* Sélecteur rapide des 4 jours d'ouverture de la semaine affichée */}
@@ -236,6 +302,7 @@ export const StaffDashboardScreen: React.FC = () => {
           {availableDates.map((d) => {
             const active = d.date === selectedDate;
             const hasMenu = menuDates.has(d.date);
+            const isClosed = closedDates.has(d.date);
             return (
               <Pressable
                 key={d.date}
@@ -243,11 +310,21 @@ export const StaffDashboardScreen: React.FC = () => {
                   setSelectedDate(d.date);
                   setStatusMessage(null);
                 }}
-                style={[styles.dateChip, active && styles.dateChipActive]}
+                style={[
+                  styles.dateChip,
+                  isClosed && !active && { backgroundColor: stitchTheme.colors.dangerLight },
+                  active && styles.dateChipActive,
+                ]}
               >
-                <Text style={[styles.dateChipText, active && { color: '#FFF' }]}>
+                <Text
+                  style={[
+                    styles.dateChipText,
+                    isClosed && !active && { color: stitchTheme.colors.danger },
+                    active && { color: '#FFF' },
+                  ]}
+                >
                   {d.labelFr}
-                  {hasMenu ? ' •' : ''}
+                  {isClosed ? ' ✕' : hasMenu ? ' •' : ''}
                 </Text>
               </Pressable>
             );
@@ -1114,13 +1191,267 @@ export const StaffDashboardScreen: React.FC = () => {
       )}
 
       {/* =====================================================================
-          6. ADMINISTRATEUR — GESTION DES SUBVENTIONS ÉLÈVES & RÔLES MULTIPLES
+          6. ADMINISTRATEUR — ANNULATION DE SERVICE (VACANCES / ABSENCE ÉQUIPE)
+             ET GESTION DES SUBVENTIONS ÉLÈVES & RÔLES MULTIPLES
          ===================================================================== */}
       {activeTab === 'administrateur' && (
-        <View style={styles.stitchCard}>
-          <Text style={styles.bookingCardTitle}>
-            👥 Gestion des subventions élèves & rôles des membres
-          </Text>
+        <>
+          <View style={styles.stitchCard}>
+            <Text style={styles.bookingCardTitle}>
+              🚫 Annulation de service & jours de fermeture
+            </Text>
+            <Text style={styles.subtitle}>
+              Annulez un jour précis ou une période de vacances (ou d’absence d’équipe). Si
+              des personnes sont déjà inscrites, un e-mail est envoyé avec le choix entre
+              pique-nique autorisé ou fermeture totale.
+            </Text>
+
+            {/* Choix : Jour sélectionné ou Période (vacances) */}
+            <View style={[styles.filterPillsRow, { marginTop: 10 }]}>
+              <Pressable
+                onPress={() => setClosureScope('single')}
+                style={[
+                  styles.filterChip,
+                  closureScope === 'single' && styles.filterChipActive,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.filterChipText,
+                    closureScope === 'single' && { color: '#FFF' },
+                  ]}
+                >
+                  Jour sélectionné ({formatDateDmy(selectedDate)})
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setClosureScope('range')}
+                style={[
+                  styles.filterChip,
+                  closureScope === 'range' && styles.filterChipActive,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.filterChipText,
+                    closureScope === 'range' && { color: '#FFF' },
+                  ]}
+                >
+                  Période (vacances)
+                </Text>
+              </Pressable>
+            </View>
+
+            {closureScope === 'range' && (
+              <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.fieldLabel}>Du (AAAA-MM-JJ)</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={closureRangeStart}
+                    onChangeText={setClosureRangeStart}
+                    placeholder="2026-12-21"
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.fieldLabel}>Au (AAAA-MM-JJ)</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={closureRangeEnd}
+                    onChangeText={setClosureRangeEnd}
+                    placeholder="2027-01-03"
+                  />
+                </View>
+              </View>
+            )}
+
+            {/* Motif */}
+            <Text style={styles.fieldLabel}>Motif de l’annulation *</Text>
+            <View style={styles.filterPillsRow}>
+              {(
+                [
+                  { id: 'holidays', label: '🏖️ Vacances scolaires' },
+                  { id: 'no_staff', label: '👥 Absence de l’équipe' },
+                  { id: 'other', label: '📌 Autre raison' },
+                ] as const
+              ).map((r) => (
+                <Pressable
+                  key={r.id}
+                  onPress={() => setClosureReason(r.id)}
+                  style={[
+                    styles.filterChip,
+                    closureReason === r.id && styles.filterChipActive,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.filterChipText,
+                      closureReason === r.id && { color: '#FFF' },
+                    ]}
+                  >
+                    {r.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+
+            {/* Choix obligatoire du contenu de l'e-mail : Pique-nique vs Fermeture totale */}
+            <Text style={styles.fieldLabel}>
+              Message affiché et envoyé par e-mail aux inscrits *
+            </Text>
+            <View style={{ gap: 8 }}>
+              <Pressable
+                onPress={() => setClosureType('picnic_allowed')}
+                style={[
+                  styles.closureOptionCard,
+                  closureType === 'picnic_allowed' && styles.closureOptionPicnicActive,
+                ]}
+              >
+                <Text style={styles.closureOptionTitle}>
+                  {closureType === 'picnic_allowed' ? '● ' : '○ '}
+                  🧺 Pique-nique de la maison autorisé
+                </Text>
+                <Text style={styles.closureOptionSub}>
+                  Pas de repas servi, mais les élèves peuvent venir avec leur pique-nique de la
+                  maison.
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => setClosureType('full_closure')}
+                style={[
+                  styles.closureOptionCard,
+                  closureType === 'full_closure' && styles.closureOptionFullActive,
+                ]}
+              >
+                <Text style={styles.closureOptionTitle}>
+                  {closureType === 'full_closure' ? '● ' : '○ '}
+                  🔒 Fermeture totale (aucun service)
+                </Text>
+                <Text style={styles.closureOptionSub}>
+                  La cafétéria est entièrement fermée : aucun repas et aucun accueil sur place.
+                </Text>
+              </Pressable>
+            </View>
+
+            <Text style={styles.fieldLabel}>Message complémentaire (facultatif)</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Ex: Merci de prévoir un repas froid / Bonnes vacances !"
+              value={closureNoteInput}
+              onChangeText={setClosureNoteInput}
+            />
+
+            {/* Aperçu des destinataires et de l'e-mail */}
+            <View style={styles.emailPreviewBox}>
+              <Text style={styles.emailPreviewHeader}>
+                {affectedRecipientsForClosure.length > 0
+                  ? `✉️ ${affectedRecipientsForClosure.length} inscrit(s) seront prévenus par e-mail`
+                  : `📅 ${targetClosureDates.length} jour(s) d’ouverture concerné(s) • Aucun inscrit à notifier`}
+              </Text>
+              {affectedRecipientsForClosure.length > 0 && (
+                <Text style={styles.emailPreviewRecipients}>
+                  Destinataires : {affectedRecipientsForClosure.join(', ')}
+                </Text>
+              )}
+              <Text style={styles.emailPreviewBody}>
+                « {CLOSURE_TYPE_LABELS_FR[closureType].emailBodyFr}
+                {closureNoteInput.trim() ? ` ${closureNoteInput.trim()}` : ''} »
+              </Text>
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+              <Pressable
+                disabled={isCancellingService || targetClosureDates.length === 0}
+                onPress={async () => {
+                  setIsCancellingService(true);
+                  const res = await cancelServiceForDates({
+                    mealDates: targetClosureDates,
+                    reason: closureReason,
+                    closureType,
+                    customMessageFr: closureNoteInput,
+                    sendEmailToRegistered: true,
+                  });
+                  setIsCancellingService(false);
+                  setStatusMessage(res.messageFr);
+                  if (res.ok) setClosureNoteInput('');
+                }}
+                style={[
+                  styles.dangerMainBtn,
+                  { flex: 1 },
+                  (isCancellingService || targetClosureDates.length === 0) && {
+                    opacity: 0.5,
+                  },
+                ]}
+              >
+                <Text style={styles.dangerMainBtnText}>
+                  {isCancellingService
+                    ? 'Annulation en cours...'
+                    : affectedRecipientsForClosure.length > 0
+                    ? `✉️ Annuler & prévenir (${affectedRecipientsForClosure.length})`
+                    : closureScope === 'single'
+                    ? '🚫 Annuler ce jour'
+                    : `🚫 Bloquer ${targetClosureDates.length} jour(s)`}
+                </Text>
+              </Pressable>
+
+              {closureScope === 'single' && selectedDayClosure && (
+                <Pressable
+                  onPress={() => {
+                    const res = reopenServiceForDate(selectedDate);
+                    setStatusMessage(res.messageFr);
+                  }}
+                  style={styles.reopenMainBtn}
+                >
+                  <Text style={styles.reopenMainBtnText}>✓ Réouvrir</Text>
+                </Pressable>
+              )}
+            </View>
+
+            {/* Liste des jours annulés / fermés */}
+            {closures.length > 0 && (
+              <View style={{ marginTop: 14 }}>
+                <Text style={styles.fieldLabel}>
+                  Jours actuellement annulés / fermés ({closures.length})
+                </Text>
+                {closures.map((c) => (
+                  <View key={c.id} style={styles.shoppingItemRow}>
+                    <View style={{ flex: 1, paddingRight: 8 }}>
+                      <Text style={styles.dinerCardName}>
+                        {formatDateDmy(c.meal_date)} —{' '}
+                        {c.closure_type === 'picnic_allowed'
+                          ? '🧺 Pique-nique autorisé'
+                          : '🔒 Fermeture totale'}
+                      </Text>
+                      <Text style={styles.dinerPriceLabel}>
+                        {CLOSURE_REASON_LABELS_FR[c.reason]}
+                        {c.notified_count > 0
+                          ? ` • ✉️ ${c.notified_count} e-mail(s) envoyé(s)`
+                          : ' • Aucun inscrit à prévenir'}
+                      </Text>
+                    </View>
+                    <Pressable
+                      onPress={() => {
+                        const res = reopenServiceForDate(c.meal_date);
+                        setStatusMessage(res.messageFr);
+                      }}
+                      style={[
+                        styles.cancelBtn,
+                        { backgroundColor: stitchTheme.colors.primary },
+                      ]}
+                    >
+                      <Text style={styles.cancelBtnText}>Réouvrir</Text>
+                    </Pressable>
+                  </View>
+                ))}
+              </View>
+            )}
+          </View>
+
+          <View style={styles.stitchCard}>
+            <Text style={styles.bookingCardTitle}>
+              👥 Gestion des subventions élèves & rôles des membres
+            </Text>
           <Text style={styles.subtitle}>
             Autorisez les subventions partielles (4.00 CHF) ou totales (0.00 CHF) pour les
             élèves, et attribuez plusieurs rôles de gestion aux adultes.
@@ -1226,7 +1557,8 @@ export const StaffDashboardScreen: React.FC = () => {
               </View>
             ))
           )}
-        </View>
+          </View>
+        </>
       )}
     </ScrollView>
   );
@@ -1791,5 +2123,82 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '800',
     color: stitchTheme.colors.textSecondary,
+  },
+  closureOptionCard: {
+    padding: 11,
+    borderRadius: stitchTheme.radius.md,
+    borderWidth: 1.5,
+    borderColor: stitchTheme.colors.border,
+    backgroundColor: stitchTheme.colors.surfaceMuted,
+    gap: 3,
+  },
+  closureOptionPicnicActive: {
+    borderColor: stitchTheme.colors.accent,
+    backgroundColor: stitchTheme.colors.accentSoft,
+  },
+  closureOptionFullActive: {
+    borderColor: stitchTheme.colors.danger,
+    backgroundColor: stitchTheme.colors.dangerLight,
+  },
+  closureOptionTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: stitchTheme.colors.textPrimary,
+  },
+  closureOptionSub: {
+    fontSize: 11,
+    color: stitchTheme.colors.textSecondary,
+    lineHeight: 16,
+  },
+  emailPreviewBox: {
+    marginTop: 10,
+    padding: 11,
+    borderRadius: stitchTheme.radius.md,
+    backgroundColor: stitchTheme.colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: stitchTheme.colors.border,
+    gap: 4,
+  },
+  emailPreviewHeader: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: stitchTheme.colors.textPrimary,
+  },
+  emailPreviewRecipients: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: stitchTheme.colors.primaryDark,
+  },
+  emailPreviewBody: {
+    fontSize: 11,
+    color: stitchTheme.colors.textSecondary,
+    fontStyle: 'italic',
+    lineHeight: 16,
+  },
+  dangerMainBtn: {
+    backgroundColor: stitchTheme.colors.danger,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: stitchTheme.radius.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dangerMainBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  reopenMainBtn: {
+    backgroundColor: stitchTheme.colors.primary,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: stitchTheme.radius.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  reopenMainBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '800',
   },
 });

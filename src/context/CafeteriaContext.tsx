@@ -4,24 +4,30 @@ import {
   AppSettings,
   CliInvoice,
   CliMember,
+  ClosureReason,
+  ClosureType,
   MenuCompositionType,
   MenuDay,
   PaymentRecord,
   RecipeIngredient,
   Reservation,
   ScaledShoppingItem,
+  ServiceClosure,
   ServiceSlot,
   StaffRole,
   UserCategory,
   UserProfile,
 } from '../types/database';
 import {
+  CLOSURE_REASON_LABELS_FR,
+  CLOSURE_TYPE_LABELS_FR,
   USER_CATEGORY_PRICES_CHF,
   isCafeteriaOpenDay,
   isRegistrationOpenNow,
 } from '../utils/cafeteriaRules';
 import {
   WeekDayMeta,
+  formatDateDmy,
   generateUuid,
   getInitialOpenDate,
   getWeekOpenDates,
@@ -38,6 +44,14 @@ interface RegisterUserInput {
   classNumber?: string;
 }
 
+interface CancelServiceInput {
+  mealDates: string[];
+  reason: ClosureReason;
+  closureType: ClosureType;
+  customMessageFr?: string;
+  sendEmailToRegistered: boolean;
+}
+
 interface CafeteriaContextValue {
   settings: AppSettings;
   currentUser: UserProfile | null;
@@ -51,6 +65,7 @@ interface CafeteriaContextValue {
   reservations: Reservation[];
   payments: PaymentRecord[];
   cliInvoices: CliInvoice[];
+  closures: ServiceClosure[];
   // Authentification & Profil (avec mot de passe Supabase Auth)
   loginWithPassword: (
     email: string,
@@ -67,6 +82,7 @@ interface CafeteriaContextValue {
   // Réservation & Paiement Twint (Payrexx)
   getDailyConfirmedCount: (mealDate: string) => number;
   getRemainingDailyPlaces: (mealDate: string) => number;
+  getClosureForDate: (mealDate: string) => ServiceClosure | undefined;
   bookAndPayWithTwint: (
     mealDate: string,
     service: ServiceSlot
@@ -120,6 +136,15 @@ interface CafeteriaContextValue {
     newCategory: 'student' | 'student_partial_subsidy' | 'student_full_subsidy'
   ) => { ok: boolean; messageFr: string };
   toggleAdultStaffRole: (adultUserId: string, role: StaffRole) => { ok: boolean; messageFr: string };
+  cancelServiceForDates: (
+    input: CancelServiceInput
+  ) => Promise<{
+    ok: boolean;
+    messageFr: string;
+    cancelledDatesCount: number;
+    notifiedEmails: string[];
+  }>;
+  reopenServiceForDate: (mealDate: string) => { ok: boolean; messageFr: string };
   updateBrandingNames: (appName: string, cafeteriaName: string) => void;
 }
 
@@ -452,17 +477,24 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       created_at: '2026-11-23T15:00:00Z',
     },
   ]);
+  const [closures, setClosures] = useState<ServiceClosure[]>([]);
 
   const availableDates = useMemo(() => getWeekOpenDates(selectedDate), [selectedDate]);
 
-  // S'assurer que les 6 inscriptions permanentes CLI existent pour tous les jours ouverts de la semaine affichée
+  const getClosureForDate = (mealDate: string): ServiceClosure | undefined =>
+    closures.find((c) => c.meal_date === mealDate);
+
+  // S'assurer que les 6 inscriptions permanentes CLI existent pour les jours ouverts NON annulés de la semaine affichée
   useEffect(() => {
-    const weekDateStrings = availableDates.map((d) => d.date);
+    const closedSet = new Set(closures.map((c) => c.meal_date));
+    const weekDateStrings = availableDates
+      .map((d) => d.date)
+      .filter((dt) => !closedSet.has(dt));
     setReservations((prev) => {
       const additions = createCliReservationsForDates(weekDateStrings, cliMembers, prev);
       return additions.length > 0 ? [...prev, ...additions] : prev;
     });
-  }, [availableDates, cliMembers]);
+  }, [availableDates, cliMembers, closures]);
 
   const setSelectedDate = (dateIso: string) => {
     setSelectedDateState(dateIso);
@@ -518,6 +550,14 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             for (const item of normalized) byId.set(item.id, item);
             return Array.from(byId.values());
           });
+        }
+
+        const { data: dbClosures } = await supabase
+          .from('service_closures')
+          .select('*')
+          .order('meal_date', { ascending: true });
+        if (dbClosures && dbClosures.length > 0) {
+          setClosures(dbClosures as ServiceClosure[]);
         }
       } catch {
         // Fallback sur les données locales si hors-ligne
@@ -746,6 +786,16 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       };
     }
 
+    const closure = getClosureForDate(mealDate);
+    if (closure) {
+      return {
+        ok: false,
+        messageFr: `Service annulé le ${formatDateDmy(mealDate)} : ${
+          CLOSURE_TYPE_LABELS_FR[closure.closure_type].bannerTitle
+        }.`,
+      };
+    }
+
     if (!isRegistrationOpenNow(mealDate)) {
       return {
         ok: false,
@@ -897,6 +947,16 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const trimmedName = guestName.trim();
     if (!trimmedName) {
       return { ok: false, messageFr: 'Veuillez indiquer le nom et prénom du client.' };
+    }
+
+    const closure = getClosureForDate(mealDate);
+    if (closure) {
+      return {
+        ok: false,
+        messageFr: `Impossible d’inscrire : le service du ${formatDateDmy(
+          mealDate
+        )} a été annulé par l’administrateur.`,
+      };
     }
 
     if (getRemainingDailyPlaces(mealDate) <= 0) {
@@ -1312,6 +1372,187 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return { ok: true, messageFr: 'Rôles de gestion mis à jour.' };
   };
 
+  const cancelServiceForDates = async (input: CancelServiceInput) => {
+    const uniqueOpenDates = Array.from(
+      new Set(input.mealDates.filter((d) => isOpenCafeteriaDayIso(d)))
+    ).sort();
+
+    if (uniqueOpenDates.length === 0) {
+      return {
+        ok: false,
+        messageFr:
+          'Aucun jour d’ouverture (Lun, Mar, Jeu, Ven) trouvé dans la sélection.',
+        cancelledDatesCount: 0,
+        notifiedEmails: [],
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const customMsg = input.customMessageFr?.trim() || null;
+    const allNotifiedEmails = new Set<string>();
+    const newClosures: ServiceClosure[] = [];
+    const datesSet = new Set(uniqueOpenDates);
+
+    for (const mealDate of uniqueOpenDates) {
+      // Identifier les personnes inscrites (avec e-mail) avant l'annulation
+      const recipientsMap = new Map<
+        string,
+        { firstName: string; lastName: string; email: string }
+      >();
+      const dayConfirmedUserRes = reservations.filter(
+        (r) =>
+          r.meal_date === mealDate &&
+          !r.is_cli &&
+          r.status === 'confirmed' &&
+          r.user_id !== null
+      );
+
+      for (const r of dayConfirmedUserRes) {
+        const u = users.find((usr) => usr.id === r.user_id);
+        if (u?.email) {
+          const email = u.email.trim().toLowerCase();
+          recipientsMap.set(email, {
+            firstName: u.first_name,
+            lastName: u.last_name,
+            email,
+          });
+          allNotifiedEmails.add(email);
+        }
+      }
+
+      const recipients = Array.from(recipientsMap.values());
+      const emailsForDay = input.sendEmailToRegistered
+        ? recipients.map((rec) => rec.email)
+        : [];
+      const existingClosure = closures.find((c) => c.meal_date === mealDate);
+      const closureRecord: ServiceClosure = {
+        id: existingClosure?.id ?? generateUuid(),
+        meal_date: mealDate,
+        reason: input.reason,
+        closure_type: input.closureType,
+        custom_message_fr: customMsg,
+        notified_emails: emailsForDay,
+        notified_count: emailsForDay.length,
+        email_sent_at: emailsForDay.length > 0 ? nowIso : null,
+        created_by: currentUser?.id ?? null,
+        created_at: existingClosure?.created_at ?? nowIso,
+      };
+      newClosures.push(closureRecord);
+
+      // Synchronisation best-effort Supabase + appel Edge Function d'envoi d'e-mail
+      void (async () => {
+        try {
+          await supabase.from('service_closures').upsert(
+            {
+              id: closureRecord.id,
+              meal_date: closureRecord.meal_date,
+              reason: closureRecord.reason,
+              closure_type: closureRecord.closure_type,
+              custom_message_fr: closureRecord.custom_message_fr,
+              notified_emails: closureRecord.notified_emails,
+              notified_count: closureRecord.notified_count,
+              email_sent_at: closureRecord.email_sent_at,
+            },
+            { onConflict: 'meal_date' }
+          );
+
+          await supabase
+            .from('reservations')
+            .update({ status: 'cancelled', cancelled_at: nowIso })
+            .eq('meal_date', mealDate)
+            .in('status', ['confirmed', 'pending_payment']);
+
+          if (input.sendEmailToRegistered && recipients.length > 0) {
+            await supabase.functions.invoke('notify-service-cancellation', {
+              body: {
+                mealDate,
+                closureType: input.closureType,
+                reason: input.reason,
+                customMessageFr: customMsg,
+                recipients,
+              },
+            });
+          }
+        } catch {
+          // Fallback local si hors-ligne ou session démo
+        }
+      })();
+    }
+
+    // Mettre à jour les fermetures et annuler localement les réservations concernées
+    setClosures((prev) => {
+      const byDate = new Map<string, ServiceClosure>();
+      for (const c of prev) byDate.set(c.meal_date, c);
+      for (const c of newClosures) byDate.set(c.meal_date, c);
+      return Array.from(byDate.values()).sort((a, b) =>
+        a.meal_date.localeCompare(b.meal_date)
+      );
+    });
+
+    setReservations((prev) =>
+      prev.map((r) =>
+        datesSet.has(r.meal_date) && r.status === 'confirmed'
+          ? { ...r, status: 'cancelled', attended: false }
+          : r
+      )
+    );
+
+    const notifiedList = Array.from(allNotifiedEmails);
+    const typeLabel = CLOSURE_TYPE_LABELS_FR[input.closureType].shortTitle;
+    const reasonLabel = CLOSURE_REASON_LABELS_FR[input.reason];
+    const dateSummary =
+      uniqueOpenDates.length === 1
+        ? `le ${formatDateDmy(uniqueOpenDates[0])}`
+        : `${uniqueOpenDates.length} jours d’ouverture (du ${formatDateDmy(
+            uniqueOpenDates[0]
+          )} au ${formatDateDmy(uniqueOpenDates[uniqueOpenDates.length - 1])})`;
+
+    const emailSummary =
+      input.sendEmailToRegistered && notifiedList.length > 0
+        ? ` E-mail envoyé à ${notifiedList.length} inscrit(s) (${notifiedList.join(
+            ', '
+          )}).`
+        : ' Aucune personne n’était inscrite sur cette période.';
+
+    return {
+      ok: true,
+      cancelledDatesCount: uniqueOpenDates.length,
+      notifiedEmails: input.sendEmailToRegistered ? notifiedList : [],
+      messageFr: `Service annulé ${dateSummary} (${reasonLabel} — ${typeLabel}).${emailSummary}`,
+    };
+  };
+
+  const reopenServiceForDate = (mealDate: string) => {
+    setClosures((prev) => prev.filter((c) => c.meal_date !== mealDate));
+
+    // Réactiver les 6 places permanentes CLI pour ce jour
+    setReservations((prev) =>
+      prev.map((r) =>
+        r.meal_date === mealDate && r.is_cli && r.status === 'cancelled'
+          ? { ...r, status: 'confirmed' }
+          : r
+      )
+    );
+
+    void (async () => {
+      try {
+        await supabase.from('service_closures').delete().eq('meal_date', mealDate);
+        await supabase
+          .from('reservations')
+          .update({ status: 'confirmed', cancelled_at: null })
+          .eq('meal_date', mealDate)
+          .eq('is_cli', true);
+      } catch {
+        // Fallback local
+      }
+    })();
+
+    return {
+      ok: true,
+      messageFr: `Le service du ${formatDateDmy(mealDate)} a été réouvert.`,
+    };
+  };
+
   const updateBrandingNames = (appName: string, cafeteriaName: string) => {
     setSettings((prev) => ({
       ...prev,
@@ -1334,6 +1575,7 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       reservations,
       payments,
       cliInvoices,
+      closures,
       loginWithPassword,
       registerNewUser,
       resetPasswordForEmail,
@@ -1341,6 +1583,7 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       logout,
       getDailyConfirmedCount,
       getRemainingDailyPlaces,
+      getClosureForDate,
       bookAndPayWithTwint,
       confirmAttendanceByQr,
       toggleCliAttendanceManual,
@@ -1356,6 +1599,8 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       generateCliInvoiceForPeriod,
       updateStudentSubsidy,
       toggleAdultStaffRole,
+      cancelServiceForDates,
+      reopenServiceForDate,
       updateBrandingNames,
     }),
     [
@@ -1370,6 +1615,7 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       reservations,
       payments,
       cliInvoices,
+      closures,
     ]
   );
 

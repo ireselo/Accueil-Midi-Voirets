@@ -27,6 +27,10 @@ export type PaymentStatus =
   | 'exempt'
   | 'invoiced_cli';
 
+export type ClosureReason = 'holidays' | 'no_staff' | 'other';
+
+export type ClosureType = 'picnic_allowed' | 'full_closure';
+
 export interface AppSettings {
   id: number;
   app_name: string;
@@ -142,5 +146,18 @@ export interface CliInvoice {
   currency: 'CHF';
   status: 'draft' | 'issued' | 'paid' | 'cancelled';
   notes_fr: string | null;
+  created_at: string;
+}
+
+export interface ServiceClosure {
+  id: string;
+  meal_date: string; // YYYY-MM-DD
+  reason: ClosureReason;
+  closure_type: ClosureType;
+  custom_message_fr: string | null;
+  notified_emails: string[];
+  notified_count: number;
+  email_sent_at: string | null;
+  created_by: string | null;
   created_at: string;
 }

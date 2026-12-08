@@ -17,6 +17,7 @@ interface WeekDatePickerProps {
   selectedDate: string;
   onSelectDate: (dateIso: string) => void;
   menuDates?: Set<string>;
+  closedDates?: Set<string>;
   minDate?: string;
   maxDate?: string;
   limitHintFr?: string;
@@ -28,6 +29,7 @@ export const WeekDatePicker: React.FC<WeekDatePickerProps> = ({
   selectedDate,
   onSelectDate,
   menuDates,
+  closedDates,
   minDate,
   maxDate,
   limitHintFr,
@@ -243,6 +245,7 @@ export const WeekDatePicker: React.FC<WeekDatePickerProps> = ({
                       (maxDate && cell.date > maxDate);
                     const isSelectable = cell.isOpenDay && !outOfRange;
                     const hasMenu = Boolean(menuDates?.has(cell.date));
+                    const isClosed = Boolean(closedDates?.has(cell.date));
 
                     return (
                       <Pressable
@@ -256,6 +259,7 @@ export const WeekDatePicker: React.FC<WeekDatePickerProps> = ({
                           styles.dayCell,
                           !cell.inCurrentMonth && styles.dayCellOutside,
                           !isSelectable && styles.dayCellDisabled,
+                          isClosed && !isSelected && styles.dayCellClosed,
                           cell.isToday && !isSelected && styles.dayCellToday,
                           isSelected && styles.dayCellSelected,
                         ]}
@@ -265,6 +269,7 @@ export const WeekDatePicker: React.FC<WeekDatePickerProps> = ({
                             styles.dayCellText,
                             !cell.inCurrentMonth && styles.dayCellTextOutside,
                             !isSelectable && styles.dayCellTextDisabled,
+                            isClosed && !isSelected && { color: stitchTheme.colors.danger },
                             isSelected && styles.dayCellTextSelected,
                           ]}
                         >
@@ -273,7 +278,8 @@ export const WeekDatePicker: React.FC<WeekDatePickerProps> = ({
                         <View
                           style={[
                             styles.menuIndicatorDot,
-                            !hasMenu && { opacity: 0 },
+                            !hasMenu && !isClosed && { opacity: 0 },
+                            isClosed && { backgroundColor: stitchTheme.colors.danger },
                             isSelected && { backgroundColor: '#FFFFFF' },
                           ]}
                         />
@@ -288,7 +294,11 @@ export const WeekDatePicker: React.FC<WeekDatePickerProps> = ({
             <View style={styles.legendRow}>
               <View style={styles.legendItem}>
                 <View style={styles.legendDotGreen} />
-                <Text style={styles.legendText}>Menu publié</Text>
+                <Text style={styles.legendText}>Menu</Text>
+              </View>
+              <View style={styles.legendItem}>
+                <View style={[styles.legendDotGreen, { backgroundColor: stitchTheme.colors.danger }]} />
+                <Text style={styles.legendText}>Annulé</Text>
               </View>
               <Text style={styles.legendText}>Fermé : Mer, Sam, Dim</Text>
             </View>
@@ -501,6 +511,9 @@ const styles = StyleSheet.create({
   },
   dayCellDisabled: {
     backgroundColor: stitchTheme.colors.surfaceMuted,
+  },
+  dayCellClosed: {
+    backgroundColor: stitchTheme.colors.dangerLight,
   },
   dayCellToday: {
     borderWidth: 1.5,

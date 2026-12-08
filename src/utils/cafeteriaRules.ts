@@ -1,6 +1,6 @@
 // Règles métier et formatage en français (Suisse - CHF) pour Accueil Midi-Voirets
 
-import { StaffRole, UserCategory } from '../types/database';
+import { ClosureReason, ClosureType, StaffRole, UserCategory } from '../types/database';
 
 export const USER_CATEGORY_LABELS_FR: Record<UserCategory, string> = {
   adult: 'Adulte',
@@ -14,6 +14,30 @@ export const USER_CATEGORY_PRICES_CHF: Record<UserCategory, number> = {
   student: 8.0,
   student_partial_subsidy: 4.0,
   student_full_subsidy: 0.0,
+};
+
+export const CLOSURE_REASON_LABELS_FR: Record<ClosureReason, string> = {
+  holidays: 'Vacances scolaires',
+  no_staff: 'Absence de l’équipe de la cafétéria',
+  other: 'Fermeture exceptionnelle',
+};
+
+export const CLOSURE_TYPE_LABELS_FR: Record<
+  ClosureType,
+  { shortTitle: string; bannerTitle: string; emailBodyFr: string }
+> = {
+  picnic_allowed: {
+    shortTitle: 'Pique-nique de la maison autorisé',
+    bannerTitle: 'Pas de repas ce jour — Pique-nique de la maison autorisé',
+    emailBodyFr:
+      'Aucun repas chaud ne sera servi par la cafétéria ce jour, mais les élèves peuvent venir avec un pique-nique préparé à la maison.',
+  },
+  full_closure: {
+    shortTitle: 'Fermeture totale (aucun service)',
+    bannerTitle: 'Cafétéria fermée — Aucun service ce jour',
+    emailBodyFr:
+      'La cafétéria est entièrement fermée ce jour : aucun repas ne sera servi et il n’y aura aucun service d’accueil (pas de pique-nique sur place).',
+  },
 };
 
 export const STAFF_ROLE_LABELS_FR: Record<StaffRole, { title: string; description: string }> = {
