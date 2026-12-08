@@ -6,6 +6,7 @@ import {
   CliMember,
   ClosureReason,
   ClosureType,
+  MealCredit,
   MenuCompositionType,
   MenuDay,
   PaymentRecord,
@@ -66,6 +67,7 @@ interface CafeteriaContextValue {
   payments: PaymentRecord[];
   cliInvoices: CliInvoice[];
   closures: ServiceClosure[];
+  mealCredits: MealCredit[];
   // Authentification & Profil (avec mot de passe Supabase Auth)
   loginWithPassword: (
     email: string,
@@ -83,6 +85,7 @@ interface CafeteriaContextValue {
   getDailyConfirmedCount: (mealDate: string) => number;
   getRemainingDailyPlaces: (mealDate: string) => number;
   getClosureForDate: (mealDate: string) => ServiceClosure | undefined;
+  getAvailableCreditsForUser: (userId: string) => MealCredit[];
   bookAndPayWithTwint: (
     mealDate: string,
     service: ServiceSlot
@@ -478,11 +481,17 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     },
   ]);
   const [closures, setClosures] = useState<ServiceClosure[]>([]);
+  const [mealCredits, setMealCredits] = useState<MealCredit[]>([]);
 
   const availableDates = useMemo(() => getWeekOpenDates(selectedDate), [selectedDate]);
 
   const getClosureForDate = (mealDate: string): ServiceClosure | undefined =>
     closures.find((c) => c.meal_date === mealDate);
+
+  const getAvailableCreditsForUser = (userId: string): MealCredit[] =>
+    mealCredits
+      .filter((mc) => mc.user_id === userId && mc.status === 'available')
+      .sort((a, b) => a.source_meal_date.localeCompare(b.source_meal_date));
 
   // S'assurer que les 6 inscriptions permanentes CLI existent pour les jours ouverts NON annulés de la semaine affichée
   useEffect(() => {
@@ -558,6 +567,19 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           .order('meal_date', { ascending: true });
         if (dbClosures && dbClosures.length > 0) {
           setClosures(dbClosures as ServiceClosure[]);
+        }
+
+        const { data: dbCredits } = await supabase
+          .from('meal_credits')
+          .select('*')
+          .order('created_at', { ascending: true });
+        if (dbCredits && dbCredits.length > 0) {
+          setMealCredits(
+            dbCredits.map((mc) => ({
+              ...mc,
+              amount_chf: Number(mc.amount_chf),
+            })) as MealCredit[]
+          );
         }
       } catch {
         // Fallback sur les données locales si hors-ligne
@@ -826,7 +848,11 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       };
     }
 
-    const priceChf = USER_CATEGORY_PRICES_CHF[currentUser.category];
+    const basePriceChf = USER_CATEGORY_PRICES_CHF[currentUser.category];
+    const availableCredits = getAvailableCreditsForUser(currentUser.id);
+    const creditToUse = basePriceChf > 0 ? availableCredits[0] : undefined;
+    const priceChf = creditToUse ? 0.0 : basePriceChf;
+
     const qrToken = `AMV-QR-${mealDate.replace(/-/g, '')}-${currentUser.last_name.toUpperCase()}-${service}-${Math.floor(
       1000 + Math.random() * 9000
     )}`;
@@ -856,12 +882,20 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       user_id: currentUser.id,
       amount_chf: priceChf,
       currency: 'CHF',
-      payment_method: priceChf === 0 ? 'free_subsidy' : 'twint_payrexx',
+      payment_method: creditToUse
+        ? 'meal_credit'
+        : priceChf === 0
+        ? 'free_subsidy'
+        : 'twint_payrexx',
       status: priceChf === 0 ? 'exempt' : 'paid',
-      payrexx_gateway_id: priceChf === 0 ? null : `PRX-GW-${Math.floor(10000 + Math.random() * 90000)}`,
+      payrexx_gateway_id:
+        priceChf === 0 ? null : `PRX-GW-${Math.floor(10000 + Math.random() * 90000)}`,
       payrexx_reference_id: `AMV-${newReservation.id}`,
-      payrexx_transaction_id:
-        priceChf === 0 ? null : `TWINT-CH-${Math.floor(100000 + Math.random() * 900000)}`,
+      payrexx_transaction_id: creditToUse
+        ? `CREDIT-${creditToUse.source_meal_date.replace(/-/g, '')}`
+        : priceChf === 0
+        ? null
+        : `TWINT-CH-${Math.floor(100000 + Math.random() * 900000)}`,
       payrexx_payment_link:
         priceChf === 0 ? null : 'https://voirets.payrexx.com/fr/?pm=twint',
       confirmation_email_sent_at: nowIso,
@@ -872,17 +906,51 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setReservations((prev) => [newReservation, ...prev]);
     setPayments((prev) => [newPayment, ...prev]);
 
+    if (creditToUse) {
+      setMealCredits((prev) =>
+        prev.map((mc) =>
+          mc.id === creditToUse.id
+            ? {
+                ...mc,
+                status: 'used',
+                used_reservation_id: newReservation.id,
+                used_meal_date: mealDate,
+                used_at: nowIso,
+              }
+            : mc
+        )
+      );
+
+      void (async () => {
+        try {
+          await supabase
+            .from('meal_credits')
+            .update({
+              status: 'used',
+              used_meal_date: mealDate,
+              used_at: nowIso,
+            })
+            .eq('id', creditToUse.id);
+        } catch {
+          // Fallback local
+        }
+      })();
+    }
+
     return {
       ok: true,
       reservation: newReservation,
-      messageFr:
-        priceChf === 0
-          ? `Inscription confirmée (0.00 CHF — Subvention totale) pour le service de ${service}. Votre code QR personnel a été généré et envoyé par e-mail à ${currentUser.email}.`
-          : `Paiement Twint (Payrexx) de ${priceChf.toFixed(
-              2
-            )} CHF confirmé pour le service de ${service}. Votre code QR personnel est disponible dans votre profil et a été envoyé à ${
-              currentUser.email
-            }.`,
+      messageFr: creditToUse
+        ? `Crédit repas utilisé (0.00 CHF — report du repas annulé du ${formatDateDmy(
+            creditToUse.source_meal_date
+          )}) pour le service de ${service}. Votre nouveau code QR personnel a été généré !`
+        : priceChf === 0
+        ? `Inscription confirmée (0.00 CHF — Subvention totale) pour le service de ${service}. Votre code QR personnel a été généré et envoyé par e-mail à ${currentUser.email}.`
+        : `Paiement Twint (Payrexx) de ${priceChf.toFixed(
+            2
+          )} CHF confirmé pour le service de ${service}. Votre code QR personnel est disponible dans votre profil et a été envoyé à ${
+            currentUser.email
+          }.`,
     };
   };
 
@@ -1302,11 +1370,13 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     periodEnd: string,
     notesFr?: string
   ) => {
+    const closedDatesSet = new Set(closures.map((c) => c.meal_date));
     const attendedCliMeals = reservations.filter(
       (r) =>
         r.is_cli &&
         r.status === 'confirmed' &&
         r.attended &&
+        !closedDatesSet.has(r.meal_date) &&
         r.meal_date >= periodStart &&
         r.meal_date <= periodEnd
     );
@@ -1325,7 +1395,7 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       status: 'issued',
       notes_fr:
         notesFr ||
-        `Facture générée sur la base de ${totalMeals} repas CLI avec présence confirmée.`,
+        `Facture générée sur la base de ${totalMeals} repas CLI avec présence confirmée (jours annulés exclus).`,
       created_at: new Date().toISOString(),
     };
 
@@ -1391,10 +1461,12 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const customMsg = input.customMessageFr?.trim() || null;
     const allNotifiedEmails = new Set<string>();
     const newClosures: ServiceClosure[] = [];
+    const newCredits: MealCredit[] = [];
+    const existingCreditSourceIds = new Set(mealCredits.map((mc) => mc.source_reservation_id));
     const datesSet = new Set(uniqueOpenDates);
 
     for (const mealDate of uniqueOpenDates) {
-      // Identifier les personnes inscrites (avec e-mail) avant l'annulation
+      // Identifier les personnes inscrites (hors CLI, avec e-mail) avant l'annulation
       const recipientsMap = new Map<
         string,
         { firstName: string; lastName: string; email: string }
@@ -1418,6 +1490,24 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           });
           allNotifiedEmails.add(email);
         }
+
+        // Accorder un crédit repas gratuit pour réinscription ultérieure à tout inscrit (hors CLI) ayant payé
+        if (r.user_id && r.price_chf > 0 && !existingCreditSourceIds.has(r.id)) {
+          const credit: MealCredit = {
+            id: generateUuid(),
+            user_id: r.user_id,
+            source_reservation_id: r.id,
+            source_meal_date: mealDate,
+            amount_chf: r.price_chf,
+            status: 'available',
+            used_reservation_id: null,
+            used_meal_date: null,
+            used_at: null,
+            created_at: nowIso,
+          };
+          newCredits.push(credit);
+          existingCreditSourceIds.add(r.id);
+        }
       }
 
       const recipients = Array.from(recipientsMap.values());
@@ -1439,7 +1529,8 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       };
       newClosures.push(closureRecord);
 
-      // Synchronisation best-effort Supabase + appel Edge Function d'envoi d'e-mail
+      // Synchronisation best-effort Supabase + crédits repas + appel Edge Function d'envoi d'e-mail
+      const creditsForDay = newCredits.filter((c) => c.source_meal_date === mealDate);
       void (async () => {
         try {
           await supabase.from('service_closures').upsert(
@@ -1458,9 +1549,23 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
           await supabase
             .from('reservations')
-            .update({ status: 'cancelled', cancelled_at: nowIso })
+            .update({ status: 'cancelled', attended: false, cancelled_at: nowIso })
             .eq('meal_date', mealDate)
             .in('status', ['confirmed', 'pending_payment']);
+
+          if (creditsForDay.length > 0) {
+            await supabase.from('meal_credits').upsert(
+              creditsForDay.map((mc) => ({
+                id: mc.id,
+                user_id: mc.user_id,
+                source_reservation_id: mc.source_reservation_id,
+                source_meal_date: mc.source_meal_date,
+                amount_chf: mc.amount_chf,
+                status: mc.status,
+              })),
+              { onConflict: 'source_reservation_id' }
+            );
+          }
 
           if (input.sendEmailToRegistered && recipients.length > 0) {
             await supabase.functions.invoke('notify-service-cancellation', {
@@ -1479,7 +1584,7 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       })();
     }
 
-    // Mettre à jour les fermetures et annuler localement les réservations concernées
+    // Mettre à jour les fermetures, crédits repas et annuler localement les réservations concernées
     setClosures((prev) => {
       const byDate = new Map<string, ServiceClosure>();
       for (const c of prev) byDate.set(c.meal_date, c);
@@ -1488,6 +1593,10 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         a.meal_date.localeCompare(b.meal_date)
       );
     });
+
+    if (newCredits.length > 0) {
+      setMealCredits((prev) => [...newCredits, ...prev]);
+    }
 
     setReservations((prev) =>
       prev.map((r) =>
@@ -1507,6 +1616,11 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             uniqueOpenDates[0]
           )} au ${formatDateDmy(uniqueOpenDates[uniqueOpenDates.length - 1])})`;
 
+    const creditSummary =
+      newCredits.length > 0
+        ? ` ${newCredits.length} crédit(s) repas accordé(s) pour réinscription gratuite.`
+        : '';
+
     const emailSummary =
       input.sendEmailToRegistered && notifiedList.length > 0
         ? ` E-mail envoyé à ${notifiedList.length} inscrit(s) (${notifiedList.join(
@@ -1518,7 +1632,7 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       ok: true,
       cancelledDatesCount: uniqueOpenDates.length,
       notifiedEmails: input.sendEmailToRegistered ? notifiedList : [],
-      messageFr: `Service annulé ${dateSummary} (${reasonLabel} — ${typeLabel}).${emailSummary}`,
+      messageFr: `Service annulé ${dateSummary} (${reasonLabel} — ${typeLabel}).${creditSummary}${emailSummary}`,
     };
   };
 
@@ -1576,6 +1690,7 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       payments,
       cliInvoices,
       closures,
+      mealCredits,
       loginWithPassword,
       registerNewUser,
       resetPasswordForEmail,
@@ -1584,6 +1699,7 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       getDailyConfirmedCount,
       getRemainingDailyPlaces,
       getClosureForDate,
+      getAvailableCreditsForUser,
       bookAndPayWithTwint,
       confirmAttendanceByQr,
       toggleCliAttendanceManual,
@@ -1616,6 +1732,7 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       payments,
       cliInvoices,
       closures,
+      mealCredits,
     ]
   );
 

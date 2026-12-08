@@ -124,7 +124,12 @@ export interface PaymentRecord {
   user_id: string | null;
   amount_chf: number;
   currency: 'CHF';
-  payment_method: 'twint_payrexx' | 'free_subsidy' | 'manual_on_site' | 'cli_invoice';
+  payment_method:
+    | 'twint_payrexx'
+    | 'free_subsidy'
+    | 'manual_on_site'
+    | 'cli_invoice'
+    | 'meal_credit';
   status: PaymentStatus;
   payrexx_gateway_id: string | null;
   payrexx_reference_id: string | null;
@@ -159,5 +164,20 @@ export interface ServiceClosure {
   notified_count: number;
   email_sent_at: string | null;
   created_by: string | null;
+  created_at: string;
+}
+
+export type MealCreditStatus = 'available' | 'used';
+
+export interface MealCredit {
+  id: string;
+  user_id: string;
+  source_reservation_id: string;
+  source_meal_date: string; // YYYY-MM-DD (jour annulé)
+  amount_chf: number;
+  status: MealCreditStatus;
+  used_reservation_id: string | null;
+  used_meal_date: string | null;
+  used_at: string | null;
   created_at: string;
 }

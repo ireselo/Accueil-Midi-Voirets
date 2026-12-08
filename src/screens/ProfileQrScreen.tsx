@@ -13,7 +13,7 @@ import {
 import { formatDateDmy, toLocalIsoDate } from '../utils/dateUtils';
 
 export const ProfileQrScreen: React.FC = () => {
-  const { currentUser, reservations, payments } = useCafeteria();
+  const { currentUser, reservations, payments, mealCredits } = useCafeteria();
   const [showHistory, setShowHistory] = useState(false);
 
   if (!currentUser) {
@@ -28,6 +28,8 @@ export const ProfileQrScreen: React.FC = () => {
   const userReservations = reservations.filter(
     (r) => r.user_id === currentUser.id && r.status === 'confirmed'
   );
+  const userCredits = mealCredits.filter((mc) => mc.user_id === currentUser.id);
+  const availableUserCredits = userCredits.filter((mc) => mc.status === 'available');
 
   // Codes QR actifs (non utilisés et date du jour ou future), du plus proche au plus lointain
   const activeReservations = userReservations
@@ -86,7 +88,9 @@ export const ProfileQrScreen: React.FC = () => {
           </View>
           <Text style={styles.emailSentNote}>
             ✉️ E-mail de confirmation avec ce code QR envoyé à {currentUser.email}
-            {payment?.payrexx_transaction_id
+            {payment?.payment_method === 'meal_credit'
+              ? ' • Payé par crédit repas'
+              : payment?.payrexx_transaction_id
               ? ` • Réf. Twint : ${payment.payrexx_transaction_id}`
               : ''}
           </Text>
@@ -146,6 +150,60 @@ export const ProfileQrScreen: React.FC = () => {
           </View>
         )}
       </View>
+
+      {/* Crédits repas suite à une annulation de service */}
+      {userCredits.length > 0 && (
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>
+            🎟️ Mes Crédits Repas ({availableUserCredits.length} disponible
+            {availableUserCredits.length > 1 ? 's' : ''})
+          </Text>
+          <Text style={styles.subtitle}>
+            Lorsqu’un repas déjà payé est annulé par l’administration, il est automatiquement
+            placé en crédit pour vous réinscrire gratuitement (0.00 CHF) un autre jour.
+          </Text>
+          {userCredits.map((mc) => (
+            <View key={mc.id} style={styles.infoRow}>
+              <View style={{ flex: 1, paddingRight: 8 }}>
+                <Text style={styles.infoValue}>
+                  Report du {formatDateDmy(mc.source_meal_date)} ({formatChf(mc.amount_chf)})
+                </Text>
+                <Text style={styles.infoLabel}>
+                  {mc.status === 'available'
+                    ? 'Utilisable gratuitement dans « Menu & Inscription »'
+                    : `Utilisé pour le repas du ${
+                        mc.used_meal_date ? formatDateDmy(mc.used_meal_date) : ''
+                      }`}
+                </Text>
+              </View>
+              <View
+                style={[
+                  styles.attendanceBadge,
+                  {
+                    backgroundColor:
+                      mc.status === 'available'
+                        ? stitchTheme.colors.successLight
+                        : stitchTheme.colors.surfaceMuted,
+                  },
+                ]}
+              >
+                <Text
+                  style={{
+                    fontSize: 11,
+                    fontWeight: '700',
+                    color:
+                      mc.status === 'available'
+                        ? stitchTheme.colors.success
+                        : stitchTheme.colors.textMuted,
+                  }}
+                >
+                  {mc.status === 'available' ? 'Disponible' : 'Utilisé'}
+                </Text>
+              </View>
+            </View>
+          ))}
+        </View>
+      )}
 
       {/* Liste des inscriptions actives et Codes QR personnels à présenter */}
       <View style={styles.card}>

@@ -36,6 +36,7 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
     getDailyConfirmedCount,
     getRemainingDailyPlaces,
     getClosureForDate,
+    getAvailableCreditsForUser,
     bookAndPayWithTwint,
   } = useCafeteria();
 
@@ -93,6 +94,10 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
     ? USER_CATEGORY_PRICES_CHF[currentUser.category]
     : 8.0;
 
+  const availableCredits = currentUser ? getAvailableCreditsForUser(currentUser.id) : [];
+  const willUseMealCredit = userPriceChf > 0 && availableCredits.length > 0;
+  const effectivePriceChf = willUseMealCredit ? 0.0 : userPriceChf;
+
   const dayMeta = useMemo(() => getDayMeta(selectedDate), [selectedDate]);
 
   const handleBookAndPay = () => {
@@ -127,9 +132,27 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
             </Text>
           </View>
           <View style={styles.pricePillRight}>
-            <Text style={styles.pricePillSmallLabel}>Tarif repas</Text>
-            <Text style={styles.pricePillAmount}>{formatChf(userPriceChf)}</Text>
+            <Text style={styles.pricePillSmallLabel}>
+              {willUseMealCredit ? 'Crédit actif' : 'Tarif repas'}
+            </Text>
+            <Text style={styles.pricePillAmount}>
+              {willUseMealCredit ? '0.00 CHF' : formatChf(userPriceChf)}
+            </Text>
           </View>
+        </View>
+      )}
+
+      {/* Bandeau Crédit Repas disponible (report gratuit suite à une annulation) */}
+      {willUseMealCredit && (
+        <View style={styles.mealCreditBanner}>
+          <Text style={styles.mealCreditBannerTitle}>
+            🎟️ {availableCredits.length} repas en crédit disponible
+            {availableCredits.length > 1 ? 's' : ''}
+          </Text>
+          <Text style={styles.mealCreditBannerText}>
+            Suite à une annulation de service, votre repas déjà payé est en crédit.
+            Choisissez un autre jour pour vous inscrire gratuitement (0.00 CHF).
+          </Text>
         </View>
       )}
 
@@ -511,7 +534,7 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
             ]}
           >
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <Text style={styles.validateBtnIcon}>▣</Text>
+              <Text style={styles.validateBtnIcon}>{willUseMealCredit ? '🎟️' : '▣'}</Text>
               <Text style={styles.validateBtnText}>
                 {currentClosure
                   ? currentClosure.closure_type === 'picnic_allowed'
@@ -521,12 +544,14 @@ export const MenuBookingScreen: React.FC<{ onGoToProfileQr: () => void }> = ({
                   ? 'Inscriptions clôturées'
                   : remainingPlaces <= 0
                   ? 'Complet (40 / 40)'
+                  : willUseMealCredit
+                  ? 'Utiliser mon crédit repas (Gratuit)'
                   : 'Valider l’inscription (Twint)'}
               </Text>
             </View>
             <View style={styles.validateBtnPriceBox}>
               <Text style={styles.validateBtnPriceText}>
-                {formatChf(userPriceChf)}
+                {formatChf(effectivePriceChf)}
               </Text>
             </View>
           </Pressable>
@@ -763,6 +788,24 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: stitchTheme.colors.textSecondary,
     marginTop: 4,
+  },
+  mealCreditBanner: {
+    backgroundColor: stitchTheme.colors.primarySoft,
+    borderWidth: 1.5,
+    borderColor: stitchTheme.colors.primary,
+    borderRadius: stitchTheme.radius.lg,
+    padding: 12,
+    gap: 3,
+  },
+  mealCreditBannerTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: stitchTheme.colors.primaryDark,
+  },
+  mealCreditBannerText: {
+    fontSize: 12,
+    color: stitchTheme.colors.textSecondary,
+    lineHeight: 17,
   },
   dayPillShort: {
     fontSize: 11,

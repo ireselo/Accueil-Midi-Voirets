@@ -108,6 +108,12 @@ Deno.serve(async (req: Request) => {
       ? `<p style="background:#F8FAFC;border-left:3px solid #15803D;padding:10px 12px;margin:14px 0;"><strong>Information complémentaire :</strong> ${customMessageFr}</p>`
       : '';
 
+    const creditNoticeHtml = `
+      <div style="background:#F0FDF4;border:1px solid #86EFAC;border-radius:10px;padding:14px;margin:16px 0;">
+        <strong style="color:#166534;">🎟️ Repas placé en crédit</strong>
+        <p style="margin:6px 0 0;">Si vous avez déjà payé ce repas, il a été automatiquement ajouté en <strong>crédit sur votre compte</strong>. Vous pouvez choisir un autre jour dans l’application et vous y inscrire <strong>gratuitement (0.00 CHF)</strong>.</p>
+      </div>`;
+
     let sentCount = 0;
 
     if (resendApiKey && recipients.length > 0) {
@@ -132,6 +138,7 @@ Deno.serve(async (req: Request) => {
                 <p>Nous vous informons que le service de repas initialement prévu le <strong>${dateFr}</strong> à l’<strong>Accueil Midi-Voirets</strong> est annulé.</p>
                 <p><strong>Motif :</strong> ${reasonLabel}</p>
                 ${mainNoticeHtml}
+                ${creditNoticeHtml}
                 ${customNoteHtml}
                 <p style="font-size: 13px; color: #475569;">Nous vous remercions de votre compréhension.<br/>L’équipe de la Cafétéria Scolaire des Voirets</p>
               </div>

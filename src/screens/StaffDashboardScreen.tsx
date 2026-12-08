@@ -1027,7 +1027,8 @@ export const StaffDashboardScreen: React.FC = () => {
             </Text>
             <Text style={styles.subtitle}>
               Facturation calculée en fonction des jours où la présence des membres CLI a été
-              confirmée par les surveillants.
+              confirmée par les surveillants. Les jours annulés par l’administrateur sont
+              automatiquement exclus de la facture.
             </Text>
 
             <View style={[styles.filterPillsRow, { marginTop: 8 }]}>
@@ -1357,6 +1358,11 @@ export const StaffDashboardScreen: React.FC = () => {
               <Text style={styles.emailPreviewBody}>
                 « {CLOSURE_TYPE_LABELS_FR[closureType].emailBodyFr}
                 {closureNoteInput.trim() ? ` ${closureNoteInput.trim()}` : ''} »
+              </Text>
+              <Text style={styles.emailPreviewRecipients}>
+                🎟️ Les inscrits (hors CLI) ayant déjà payé recevront automatiquement 1 repas en
+                crédit pour se réinscrire gratuitement un autre jour. Les jours annulés ne sont
+                pas facturés à la CLI.
               </Text>
             </View>
 
