@@ -64,6 +64,7 @@ export const StaffDashboardScreen: React.FC = () => {
     getAvailableCreditsForUser,
     confirmAttendanceByQr,
     toggleCliAttendanceManual,
+    toggleCliGroupAttendance,
     registerClientManually,
     markManualPaymentPaid,
     saveDailyMenu,
@@ -73,6 +74,7 @@ export const StaffDashboardScreen: React.FC = () => {
     toggleShoppingItemChecked,
     getScaledShoppingListForDate,
     toggleCliReservationCancelled,
+    toggleCliGroupCancelled,
     updateCliSettings,
     generateCliInvoiceForPeriod,
     updateStudentSubsidy,
@@ -133,9 +135,12 @@ export const StaffDashboardScreen: React.FC = () => {
     setEditingIngId(null);
   }, [selectedDate, currentMenu?.id]);
 
-  // États Comptable (CLI & Paiements)
-  const [cliPriceInput, setCliPriceInput] = useState(
-    String(settings.cli_meal_price_chf)
+  // États Comptable (CLI & Paiements : 2 adultes + 4 élèves)
+  const [cliAdultPriceInput, setCliAdultPriceInput] = useState(
+    String(settings.cli_adult_price_chf)
+  );
+  const [cliStudentPriceInput, setCliStudentPriceInput] = useState(
+    String(settings.cli_student_price_chf)
   );
   const [invoiceStart, setInvoiceStart] = useState('01-11-2026');
   const [invoiceEnd, setInvoiceEnd] = useState('30-11-2026');
@@ -281,9 +286,35 @@ export const StaffDashboardScreen: React.FC = () => {
     pendingManualPayments.reduce((sum, p) => sum + p.amount_chf, 0).toFixed(2)
   );
 
-  const cliConfirmedCount = dayReservations.filter(
-    (r) => r.is_cli && r.status === 'confirmed'
-  ).length;
+  const dayCliReservations = dayReservations.filter((r) => r.is_cli);
+  const confirmedDayCli = dayCliReservations.filter((r) => r.status === 'confirmed');
+  const cliConfirmedCount = confirmedDayCli.length;
+  const cliAdultsConfirmed = confirmedDayCli.filter((r) => {
+    const member = cliMembers.find((cm) => cm.id === r.cli_member_id);
+    return member?.member_category === 'adult';
+  }).length;
+  const cliStudentsConfirmed = cliConfirmedCount - cliAdultsConfirmed;
+  const cliDayTotalChf = Number(
+    (
+      cliAdultsConfirmed * settings.cli_adult_price_chf +
+      cliStudentsConfirmed * settings.cli_student_price_chf
+    ).toFixed(2)
+  );
+  const cliDayService =
+    confirmedDayCli[0]?.service ?? dayCliReservations[0]?.service ?? settings.cli_default_service;
+  const isCliGroupAttended =
+    confirmedDayCli.length > 0 && confirmedDayCli.every((r) => r.attended);
+  const cliSearchLower = searchQuery.trim().toLowerCase();
+  const showCliGroupCard =
+    dayCliReservations.length > 0 &&
+    (serviceFilter === 'ALL' ||
+      serviceFilter === 'CLI' ||
+      serviceFilter === cliDayService) &&
+    (!cliSearchLower ||
+      'groupe cli adultes eleves'.includes(cliSearchLower) ||
+      'cli'.includes(cliSearchLower));
+  const nonCliFilteredReservations = filteredReservations.filter((r) => !r.is_cli);
+
   const studentsConfirmedCount = dayReservations.filter((r) => {
     if (r.is_cli || r.status !== 'confirmed') return false;
     const u = users.find((usr) => usr.id === r.user_id);
@@ -507,19 +538,118 @@ export const StaffDashboardScreen: React.FC = () => {
             })}
           </View>
 
-          {/* Cartes individuelles des convives (Style Stitch Réception & Pointage) */}
-          {filteredReservations.map((r) => {
+          {/* Carte unique de pointage en groupe pour la CLI (2 adultes + 4 élèves) */}
+          {showCliGroupCard && (
+            <View style={[styles.dinerStitchCard, { borderColor: '#C4B5FD', borderWidth: 1.5 }]}>
+              <View style={styles.dinerCardTopRow}>
+                <View
+                  style={[
+                    styles.dinerAvatar,
+                    { backgroundColor: stitchTheme.colors.cliBadgeBg },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.dinerAvatarText,
+                      { color: stitchTheme.colors.cliBadgeText },
+                    ]}
+                  >
+                    CLI
+                  </Text>
+                </View>
+
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.dinerCardName}>
+                    Groupe CLI ({cliConfirmedCount} pers.)
+                  </Text>
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      flexWrap: 'wrap',
+                      gap: 6,
+                      marginTop: 3,
+                      alignItems: 'center',
+                    }}
+                  >
+                    <View
+                      style={[
+                        styles.classBadge,
+                        { backgroundColor: stitchTheme.colors.cliBadgeBg },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.classBadgeText,
+                          { color: stitchTheme.colors.cliBadgeText },
+                        ]}
+                      >
+                        Pointage en groupe • Sans QR
+                      </Text>
+                    </View>
+                    {cliConfirmedCount > 0 && (
+                      <Text style={styles.dinerPriceLabel}>
+                        {cliAdultsConfirmed} adulte{cliAdultsConfirmed > 1 ? 's' : ''} +{' '}
+                        {cliStudentsConfirmed} élève{cliStudentsConfirmed > 1 ? 's' : ''} •{' '}
+                        {formatChf(cliDayTotalChf)}
+                      </Text>
+                    )}
+                  </View>
+                </View>
+
+                <View style={styles.timeGreenBadge}>
+                  <Text style={styles.timeGreenBadgeText}>🕒 {cliDayService}</Text>
+                </View>
+              </View>
+
+              {cliConfirmedCount === 0 ? (
+                <View style={styles.cancelledStrip}>
+                  <Text style={styles.cancelledStripText}>
+                    Groupe CLI annulé ponctuellement pour ce jour
+                  </Text>
+                </View>
+              ) : isCliGroupAttended ? (
+                <Pressable
+                  onPress={() => {
+                    const res = toggleCliGroupAttendance(selectedDate);
+                    setStatusMessage(res.messageFr);
+                  }}
+                  style={styles.validatedStrip}
+                >
+                  <Text style={styles.validatedStripText}>
+                    🍴 Groupe CLI présent ({cliAdultsConfirmed} adulte
+                    {cliAdultsConfirmed > 1 ? 's' : ''} + {cliStudentsConfirmed} élève
+                    {cliStudentsConfirmed > 1 ? 's' : ''})
+                  </Text>
+                  <View style={styles.validatedMiniPill}>
+                    <Text style={styles.validatedMiniPillText}>Validé</Text>
+                  </View>
+                </Pressable>
+              ) : (
+                <Pressable
+                  onPress={() => {
+                    const res = toggleCliGroupAttendance(selectedDate);
+                    setStatusMessage(res.messageFr);
+                  }}
+                  style={styles.pointerGreenBtn}
+                >
+                  <Text style={styles.pointerGreenBtnText}>
+                    ✓ Valider la présence du groupe CLI ({cliAdultsConfirmed} adulte
+                    {cliAdultsConfirmed > 1 ? 's' : ''} + {cliStudentsConfirmed} élève
+                    {cliStudentsConfirmed > 1 ? 's' : ''})
+                  </Text>
+                </Pressable>
+              )}
+            </View>
+          )}
+
+          {/* Cartes individuelles des convives (hors CLI) */}
+          {nonCliFilteredReservations.map((r) => {
             const userObj = users.find((u) => u.id === r.user_id);
-            const cliObj = cliMembers.find((c) => c.id === r.cli_member_id);
-            const displayName = r.is_cli
-              ? cliObj?.display_name ?? 'Membre CLI'
-              : userObj
+            const displayName = userObj
               ? `${userObj.first_name} ${userObj.last_name}`
               : r.manual_guest_name ?? 'Client';
 
-            const subTag = r.is_cli
-              ? 'CLI • Sans QR Code'
-              : userObj?.class_number
+            const subTag = userObj?.class_number
               ? `Classe ${userObj.class_number}`
               : r.manual_guest_category
               ? USER_CATEGORY_LABELS_FR[r.manual_guest_category]
@@ -1352,12 +1482,13 @@ export const StaffDashboardScreen: React.FC = () => {
         <>
           <View style={styles.stitchCard}>
             <Text style={styles.bookingCardTitle}>
-              🧾 Facturation du groupe CLI (6 personnes)
+              🧾 Facturation du groupe CLI (2 adultes + 4 élèves)
             </Text>
             <Text style={styles.subtitle}>
-              Facturation calculée en fonction des jours où la présence des membres CLI a été
-              confirmée par les surveillants. Les jours annulés par l’administrateur sont
-              automatiquement exclus de la facture.
+              Composition permanente : 2 adultes ({formatChf(settings.cli_adult_price_chf)}) + 4
+              élèves ({formatChf(settings.cli_student_price_chf)}) ={' '}
+              {formatChf(2 * settings.cli_adult_price_chf + 4 * settings.cli_student_price_chf)}{' '}
+              par jour présent. Les jours annulés par l’administrateur sont automatiquement exclus.
             </Text>
 
             <View style={[styles.filterPillsRow, { marginTop: 8 }]}>
@@ -1365,7 +1496,11 @@ export const StaffDashboardScreen: React.FC = () => {
                 <Pressable
                   key={slot}
                   onPress={() =>
-                    updateCliSettings(slot, Number(cliPriceInput) || settings.cli_meal_price_chf)
+                    updateCliSettings(
+                      slot,
+                      Number(cliAdultPriceInput) || settings.cli_adult_price_chf,
+                      Number(cliStudentPriceInput) || settings.cli_student_price_chf
+                    )
                   }
                   style={[
                     styles.filterChip,
@@ -1382,26 +1517,46 @@ export const StaffDashboardScreen: React.FC = () => {
                   </Text>
                 </Pressable>
               ))}
-              <TextInput
-                style={[styles.input, { width: 90 }]}
-                keyboardType="numeric"
-                value={cliPriceInput}
-                onChangeText={setCliPriceInput}
-                placeholder="CHF"
-              />
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 8, marginTop: 8, alignItems: 'flex-end' }}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.dinerPriceLabel}>Adulte CLI (CHF)</Text>
+                <TextInput
+                  style={[styles.input, { marginTop: 4 }]}
+                  keyboardType="numeric"
+                  value={cliAdultPriceInput}
+                  onChangeText={setCliAdultPriceInput}
+                  placeholder="10.00"
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.dinerPriceLabel}>Élève CLI (CHF)</Text>
+                <TextInput
+                  style={[styles.input, { marginTop: 4 }]}
+                  keyboardType="numeric"
+                  value={cliStudentPriceInput}
+                  onChangeText={setCliStudentPriceInput}
+                  placeholder="8.00"
+                />
+              </View>
               <Pressable
                 style={styles.validateQrSmallBtn}
                 onPress={() => {
-                  updateCliSettings(
-                    settings.cli_default_service,
-                    Number(cliPriceInput) || 8.0
-                  );
+                  const adultP = Number(cliAdultPriceInput) || 10.0;
+                  const studentP = Number(cliStudentPriceInput) || 8.0;
+                  updateCliSettings(settings.cli_default_service, adultP, studentP);
                   setStatusMessage(
-                    `Tarif CLI mis à jour : ${(Number(cliPriceInput) || 8.0).toFixed(2)} CHF`
+                    `Tarifs CLI mis à jour : Adulte ${adultP.toFixed(
+                      2
+                    )} CHF • Élève ${studentP.toFixed(2)} CHF (${(
+                      2 * adultP +
+                      4 * studentP
+                    ).toFixed(2)} CHF / jour de groupe).`
                   );
                 }}
               >
-                <Text style={styles.validateQrSmallBtnText}>Tarif CHF</Text>
+                <Text style={styles.validateQrSmallBtnText}>Tarifs</Text>
               </Pressable>
             </View>
 
@@ -1436,17 +1591,22 @@ export const StaffDashboardScreen: React.FC = () => {
               }}
             >
               <Text style={styles.scanQrMainBtnText}>
-                Générer une facture CLI selon les jours de présence
+                Générer une facture CLI (2 adultes + 4 élèves)
               </Text>
             </Pressable>
 
             {cliInvoices.map((inv) => (
               <View key={inv.id} style={styles.shoppingItemRow}>
-                <View style={{ flex: 1 }}>
+                <View style={{ flex: 1, paddingRight: 8 }}>
                   <Text style={styles.dinerCardName}>Facture {inv.invoice_number}</Text>
                   <Text style={styles.dinerPriceLabel}>
-                    Du {formatDateDmy(inv.period_start)} au {formatDateDmy(inv.period_end)} •{' '}
-                    {inv.total_meals_attended} repas présents × {formatChf(inv.unit_price_chf)}
+                    Du {formatDateDmy(inv.period_start)} au {formatDateDmy(inv.period_end)}
+                  </Text>
+                  <Text style={styles.dinerPriceLabel}>
+                    {inv.adult_meals_attended} adulte{inv.adult_meals_attended > 1 ? 's' : ''} ×{' '}
+                    {formatChf(inv.adult_unit_price_chf)} + {inv.student_meals_attended} élève
+                    {inv.student_meals_attended > 1 ? 's' : ''} ×{' '}
+                    {formatChf(inv.student_unit_price_chf)}
                   </Text>
                 </View>
                 <Text style={styles.scaledQtyHighlight}>
@@ -1542,42 +1702,64 @@ export const StaffDashboardScreen: React.FC = () => {
             🗓️ Annulation ponctuelle de la CLI ({dayMeta.fullLabelFr})
           </Text>
           <Text style={styles.subtitle}>
-            L’administrateur et le comptable peuvent annuler ponctuellement l’inscription de
-            ces clients pour libérer des places sur le quota de 40.
+            L’administrateur et le comptable peuvent annuler ponctuellement tout le groupe CLI
+            (2 adultes + 4 élèves) ou ajuster place par place pour libérer le quota de 40.
           </Text>
-          {dayReservations
-            .filter((r) => r.is_cli)
-            .map((cliRes) => {
-              const member = cliMembers.find((c) => c.id === cliRes.cli_member_id);
-              const isCancelled = cliRes.status === 'cancelled';
-              return (
-                <View key={cliRes.id} style={styles.shoppingItemRow}>
-                  <View>
-                    <Text style={styles.dinerCardName}>
-                      {member?.display_name ?? 'CLI'} ({cliRes.service})
-                    </Text>
-                    <Text style={styles.dinerPriceLabel}>
-                      {isCancelled ? 'Annulé ponctuellement' : 'Inscrit'} •{' '}
-                      {formatChf(cliRes.price_chf)}
-                    </Text>
-                  </View>
-                  <Pressable
-                    onPress={() => {
-                      const res = toggleCliReservationCancelled(cliRes.id);
-                      setStatusMessage(res.messageFr);
-                    }}
-                    style={[
-                      styles.cancelBtn,
-                      isCancelled && { backgroundColor: stitchTheme.colors.primary },
-                    ]}
-                  >
-                    <Text style={styles.cancelBtnText}>
-                      {isCancelled ? 'Réactiver' : 'Annuler'}
-                    </Text>
-                  </Pressable>
+          {dayCliReservations.length > 0 && (
+            <Pressable
+              onPress={() => {
+                const res = toggleCliGroupCancelled(selectedDate);
+                setStatusMessage(res.messageFr);
+              }}
+              style={[
+                cliConfirmedCount > 0 ? styles.dangerMainBtn : styles.reopenMainBtn,
+                { marginBottom: 10 },
+              ]}
+            >
+              <Text
+                style={
+                  cliConfirmedCount > 0
+                    ? styles.dangerMainBtnText
+                    : styles.reopenMainBtnText
+                }
+              >
+                {cliConfirmedCount > 0
+                  ? `Annuler tout le groupe CLI (${cliConfirmedCount} places)`
+                  : 'Réactiver tout le groupe CLI (2 adultes + 4 élèves)'}
+              </Text>
+            </Pressable>
+          )}
+          {dayCliReservations.map((cliRes) => {
+            const member = cliMembers.find((c) => c.id === cliRes.cli_member_id);
+            const isCancelled = cliRes.status === 'cancelled';
+            return (
+              <View key={cliRes.id} style={styles.shoppingItemRow}>
+                <View>
+                  <Text style={styles.dinerCardName}>
+                    {member?.display_name ?? 'CLI'} ({cliRes.service})
+                  </Text>
+                  <Text style={styles.dinerPriceLabel}>
+                    {isCancelled ? 'Annulé ponctuellement' : 'Inscrit'} •{' '}
+                    {formatChf(cliRes.price_chf)}
+                  </Text>
                 </View>
-              );
-            })}
+                <Pressable
+                  onPress={() => {
+                    const res = toggleCliReservationCancelled(cliRes.id);
+                    setStatusMessage(res.messageFr);
+                  }}
+                  style={[
+                    styles.cancelBtn,
+                    isCancelled && { backgroundColor: stitchTheme.colors.primary },
+                  ]}
+                >
+                  <Text style={styles.cancelBtnText}>
+                    {isCancelled ? 'Réactiver' : 'Annuler'}
+                  </Text>
+                </Pressable>
+              </View>
+            );
+          })}
         </View>
       )}
 

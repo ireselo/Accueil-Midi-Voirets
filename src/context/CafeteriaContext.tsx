@@ -109,6 +109,7 @@ interface CafeteriaContextValue {
   // Surveillant (Vigilante)
   confirmAttendanceByQr: (qrToken: string) => { ok: boolean; messageFr: string };
   toggleCliAttendanceManual: (reservationId: string) => void;
+  toggleCliGroupAttendance: (mealDate: string) => { ok: boolean; messageFr: string };
   registerClientManually: (
     mealDate: string,
     service: ServiceSlot,
@@ -150,7 +151,12 @@ interface CafeteriaContextValue {
   getScaledShoppingListForDate: (mealDate: string) => ScaledShoppingItem[];
   // Comptable & Administrateur
   toggleCliReservationCancelled: (reservationId: string) => { ok: boolean; messageFr: string };
-  updateCliSettings: (defaultService: ServiceSlot, mealPriceChf: number) => void;
+  toggleCliGroupCancelled: (mealDate: string) => { ok: boolean; messageFr: string };
+  updateCliSettings: (
+    defaultService: ServiceSlot,
+    adultPriceChf: number,
+    studentPriceChf: number
+  ) => void;
   generateCliInvoiceForPeriod: (
     periodStart: string,
     periodEnd: string,
@@ -223,14 +229,36 @@ const INITIAL_USERS: UserProfile[] = [
   },
 ];
 
-const INITIAL_CLI_MEMBERS: CliMember[] = [1, 2, 3, 4, 5, 6].map((num) => ({
-  id: `cli-member-${num}`,
-  seat_number: num,
-  display_name: `CLI — Personne ${num}`,
-  default_service: '12h00',
-  meal_price_chf: 8.0,
-  is_active: true,
-}));
+// Composition permanente du groupe CLI : 2 adultes (10.00 CHF) + 4 élèves (8.00 CHF)
+const INITIAL_CLI_MEMBERS: CliMember[] = [
+  {
+    id: 'cli-member-1',
+    seat_number: 1,
+    display_name: 'CLI — Adulte 1',
+    member_category: 'adult',
+    default_service: '12h00',
+    meal_price_chf: 10.0,
+    is_active: true,
+  },
+  {
+    id: 'cli-member-2',
+    seat_number: 2,
+    display_name: 'CLI — Adulte 2',
+    member_category: 'adult',
+    default_service: '12h00',
+    meal_price_chf: 10.0,
+    is_active: true,
+  },
+  ...[1, 2, 3, 4].map((studentIdx) => ({
+    id: `cli-member-${studentIdx + 2}`,
+    seat_number: studentIdx + 2,
+    display_name: `CLI — Élève ${studentIdx}`,
+    member_category: 'student' as const,
+    default_service: '12h00' as ServiceSlot,
+    meal_price_chf: 8.0,
+    is_active: true,
+  })),
+];
 
 const INITIAL_MON = INITIAL_WEEK_DATES[0].date;
 const INITIAL_TUE = INITIAL_WEEK_DATES[1].date;
@@ -378,11 +406,10 @@ function buildInitialReservations(): Reservation[] {
         is_cli: true,
         price_chf: cli.meal_price_chf,
         status: 'confirmed',
-        qr_code_token: null, // La CLI n'a pas de code QR (validation manuelle par les surveillants)
-        attended: d.date === INITIAL_MON && cli.seat_number <= 5,
-        attended_at:
-          d.date === INITIAL_MON && cli.seat_number <= 5 ? `${INITIAL_MON}T12:08:00Z` : null,
-        checked_in_by: d.date === INITIAL_MON && cli.seat_number <= 5 ? 'user-admin-multi' : null,
+        qr_code_token: null, // La CLI n'a pas de code QR (validation en groupe par les surveillants)
+        attended: d.date === INITIAL_MON,
+        attended_at: d.date === INITIAL_MON ? `${INITIAL_MON}T12:08:00Z` : null,
+        checked_in_by: d.date === INITIAL_MON ? 'user-admin-multi' : null,
         created_at: '2026-11-15T10:00:00Z',
       });
     }
@@ -479,6 +506,8 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     cli_group_size: 6,
     cli_default_service: '12h00',
     cli_meal_price_chf: 8.0,
+    cli_adult_price_chf: 10.0,
+    cli_student_price_chf: 8.0,
     max_capacity: 40, // Límite de 40 personas en total por día
     capacity_scope: 'per_day',
   });
@@ -497,12 +526,17 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       invoice_number: 'CLI-202611-001',
       period_start: '2026-11-01',
       period_end: '2026-11-24',
-      total_meals_attended: 5,
+      total_meals_attended: 6,
+      adult_meals_attended: 2,
+      adult_unit_price_chf: 10.0,
+      student_meals_attended: 4,
+      student_unit_price_chf: 8.0,
       unit_price_chf: 8.0,
-      total_amount_chf: 40.0,
+      total_amount_chf: 52.0,
       currency: 'CHF',
       status: 'issued',
-      notes_fr: 'Facturation des repas CLI selon les présences confirmées par les surveillants.',
+      notes_fr:
+        'Facturation du groupe CLI : 2 repas adulte (10.00 CHF) + 4 repas élève (8.00 CHF) = 52.00 CHF.',
       created_at: '2026-11-23T15:00:00Z',
     },
   ]);
@@ -555,6 +589,12 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             price_student_partial_chf: Number(dbSettings.price_student_partial_chf),
             price_student_full_chf: Number(dbSettings.price_student_full_chf),
             cli_meal_price_chf: Number(dbSettings.cli_meal_price_chf),
+            cli_adult_price_chf: Number(
+              dbSettings.cli_adult_price_chf ?? prev.cli_adult_price_chf
+            ),
+            cli_student_price_chf: Number(
+              dbSettings.cli_student_price_chf ?? prev.cli_student_price_chf
+            ),
           }));
         }
 
@@ -1379,6 +1419,59 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     );
   };
 
+  // Validation de la présence du groupe CLI en un seul clic (2 adultes + 4 élèves)
+  const toggleCliGroupAttendance = (mealDate: string) => {
+    const confirmedCli = reservations.filter(
+      (r) => r.meal_date === mealDate && r.is_cli && r.status === 'confirmed'
+    );
+    if (confirmedCli.length === 0) {
+      return {
+        ok: false,
+        messageFr: `Aucune place CLI active pour le ${formatDateDmy(mealDate)}.`,
+      };
+    }
+
+    const allAttended = confirmedCli.every((r) => r.attended);
+    const nextAttended = !allAttended;
+    const nowIso = new Date().toISOString();
+
+    setReservations((prev) =>
+      prev.map((r) =>
+        r.meal_date === mealDate && r.is_cli && r.status === 'confirmed'
+          ? {
+              ...r,
+              attended: nextAttended,
+              attended_at: nextAttended ? nowIso : null,
+              checked_in_by: nextAttended ? currentUser?.id ?? null : null,
+            }
+          : r
+      )
+    );
+
+    const adultCount = confirmedCli.filter((r) => {
+      const m = cliMembers.find((cm) => cm.id === r.cli_member_id);
+      return m?.member_category === 'adult';
+    }).length;
+    const studentCount = confirmedCli.length - adultCount;
+    const totalDayChf = Number(
+      (
+        adultCount * settings.cli_adult_price_chf +
+        studentCount * settings.cli_student_price_chf
+      ).toFixed(2)
+    );
+
+    return {
+      ok: true,
+      messageFr: nextAttended
+        ? `Présence du groupe CLI validée pour le ${formatDateDmy(
+            mealDate
+          )} (${adultCount} adulte${adultCount > 1 ? 's' : ''} + ${studentCount} élève${
+            studentCount > 1 ? 's' : ''
+          } • ${totalDayChf.toFixed(2)} CHF).`
+        : `Pointage du groupe CLI annulé pour le ${formatDateDmy(mealDate)}.`,
+    };
+  };
+
   const registerClientManually = (
     mealDate: string,
     service: ServiceSlot,
@@ -1949,29 +2042,73 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return { ok: true, messageFr };
   };
 
-  const updateCliSettings = (defaultService: ServiceSlot, mealPriceChf: number) => {
+  // Annulation ou réactivation ponctuelle de tout le groupe CLI (2 adultes + 4 élèves)
+  const toggleCliGroupCancelled = (mealDate: string) => {
+    const dayCli = reservations.filter((r) => r.meal_date === mealDate && r.is_cli);
+    if (dayCli.length === 0) {
+      return { ok: false, messageFr: 'Aucune place CLI trouvée pour cette date.' };
+    }
+    const anyConfirmed = dayCli.some((r) => r.status === 'confirmed');
+    const nextStatus = anyConfirmed ? 'cancelled' : 'confirmed';
+
+    setReservations((prev) =>
+      prev.map((r) =>
+        r.meal_date === mealDate && r.is_cli
+          ? {
+              ...r,
+              status: nextStatus,
+              attended: nextStatus === 'cancelled' ? false : r.attended,
+            }
+          : r
+      )
+    );
+
+    return {
+      ok: true,
+      messageFr:
+        nextStatus === 'cancelled'
+          ? `Groupe CLI annulé ponctuellement le ${formatDateDmy(
+              mealDate
+            )} (libère ${dayCli.length} places sur les 40).`
+          : `Groupe CLI réactivé le ${formatDateDmy(mealDate)} (2 adultes + 4 élèves).`,
+    };
+  };
+
+  const updateCliSettings = (
+    defaultService: ServiceSlot,
+    adultPriceChf: number,
+    studentPriceChf: number
+  ) => {
+    const safeAdult = Number.isFinite(adultPriceChf) && adultPriceChf >= 0 ? adultPriceChf : 10.0;
+    const safeStudent =
+      Number.isFinite(studentPriceChf) && studentPriceChf >= 0 ? studentPriceChf : 8.0;
+
     setSettings((prev) => ({
       ...prev,
       cli_default_service: defaultService,
-      cli_meal_price_chf: mealPriceChf,
+      cli_meal_price_chf: safeStudent,
+      cli_adult_price_chf: safeAdult,
+      cli_student_price_chf: safeStudent,
     }));
+
+    const memberCatById = new Map(cliMembers.map((cm) => [cm.id, cm.member_category]));
     setCliMembers((prev) =>
       prev.map((cm) => ({
         ...cm,
         default_service: defaultService,
-        meal_price_chf: mealPriceChf,
+        meal_price_chf: cm.member_category === 'adult' ? safeAdult : safeStudent,
       }))
     );
     setReservations((prev) =>
-      prev.map((r) =>
-        r.is_cli
-          ? {
-              ...r,
-              service: defaultService,
-              price_chf: mealPriceChf,
-            }
-          : r
-      )
+      prev.map((r) => {
+        if (!r.is_cli) return r;
+        const cat = r.cli_member_id ? memberCatById.get(r.cli_member_id) : 'student';
+        return {
+          ...r,
+          service: defaultService,
+          price_chf: cat === 'adult' ? safeAdult : safeStudent,
+        };
+      })
     );
   };
 
@@ -1981,6 +2118,8 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     notesFr?: string
   ) => {
     const closedDatesSet = new Set(closures.map((c) => c.meal_date));
+    const memberCatById = new Map(cliMembers.map((cm) => [cm.id, cm.member_category]));
+
     const attendedCliMeals = reservations.filter(
       (r) =>
         r.is_cli &&
@@ -1991,21 +2130,39 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         r.meal_date <= periodEnd
     );
 
+    const adultMeals = attendedCliMeals.filter(
+      (r) => r.cli_member_id && memberCatById.get(r.cli_member_id) === 'adult'
+    ).length;
+    const studentMeals = attendedCliMeals.length - adultMeals;
     const totalMeals = attendedCliMeals.length;
-    const totalChf = Number((totalMeals * settings.cli_meal_price_chf).toFixed(2));
+
+    const adultPrice = settings.cli_adult_price_chf;
+    const studentPrice = settings.cli_student_price_chf;
+    const totalChf = Number(
+      (adultMeals * adultPrice + studentMeals * studentPrice).toFixed(2)
+    );
+
     const invoice: CliInvoice = {
       id: `inv-cli-${Date.now()}`,
       invoice_number: `CLI-${periodStart.replace(/-/g, '')}-${Math.floor(100 + Math.random() * 900)}`,
       period_start: periodStart,
       period_end: periodEnd,
       total_meals_attended: totalMeals,
-      unit_price_chf: settings.cli_meal_price_chf,
+      adult_meals_attended: adultMeals,
+      adult_unit_price_chf: adultPrice,
+      student_meals_attended: studentMeals,
+      student_unit_price_chf: studentPrice,
+      unit_price_chf: studentPrice,
       total_amount_chf: totalChf,
       currency: 'CHF',
       status: 'issued',
       notes_fr:
         notesFr ||
-        `Facture générée sur la base de ${totalMeals} repas CLI avec présence confirmée (jours annulés exclus).`,
+        `Facture CLI : ${adultMeals} repas adulte × ${adultPrice.toFixed(
+          2
+        )} CHF + ${studentMeals} repas élève × ${studentPrice.toFixed(
+          2
+        )} CHF (jours annulés exclus).`,
       created_at: new Date().toISOString(),
     };
 
@@ -2013,9 +2170,11 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return {
       ok: true,
       invoice,
-      messageFr: `Facture ${invoice.invoice_number} générée : ${totalMeals} repas CLI présents × ${settings.cli_meal_price_chf.toFixed(
-        2
-      )} CHF = ${totalChf.toFixed(2)} CHF.`,
+      messageFr: `Facture ${invoice.invoice_number} générée : ${adultMeals} adulte${
+        adultMeals > 1 ? 's' : ''
+      } × ${adultPrice.toFixed(2)} CHF + ${studentMeals} élève${
+        studentMeals > 1 ? 's' : ''
+      } × ${studentPrice.toFixed(2)} CHF = ${totalChf.toFixed(2)} CHF.`,
     };
   };
 
@@ -2323,6 +2482,7 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       bookAndPayWithTwint,
       confirmAttendanceByQr,
       toggleCliAttendanceManual,
+      toggleCliGroupAttendance,
       registerClientManually,
       markManualPaymentPaid,
       saveDailyMenu,
@@ -2332,6 +2492,7 @@ export const CafeteriaProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       toggleShoppingItemChecked,
       getScaledShoppingListForDate,
       toggleCliReservationCancelled,
+      toggleCliGroupCancelled,
       updateCliSettings,
       generateCliInvoiceForPeriod,
       updateStudentSubsidy,

@@ -43,6 +43,8 @@ export interface AppSettings {
   cli_group_size: number;
   cli_default_service: ServiceSlot;
   cli_meal_price_chf: number;
+  cli_adult_price_chf: number;
+  cli_student_price_chf: number;
   max_capacity: number;
   capacity_scope: 'per_service' | 'per_day';
 }
@@ -63,6 +65,7 @@ export interface CliMember {
   id: string;
   seat_number: number;
   display_name: string;
+  member_category: 'adult' | 'student';
   default_service: ServiceSlot;
   meal_price_chf: number;
   is_active: boolean;
@@ -158,6 +161,10 @@ export interface CliInvoice {
   period_start: string;
   period_end: string;
   total_meals_attended: number;
+  adult_meals_attended: number;
+  adult_unit_price_chf: number;
+  student_meals_attended: number;
+  student_unit_price_chf: number;
   unit_price_chf: number;
   total_amount_chf: number;
   currency: 'CHF';
